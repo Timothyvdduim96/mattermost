@@ -6,9 +6,11 @@ import React from 'react';
 
 import type {PostType} from '@mattermost/types/posts';
 import {PostPriority} from '@mattermost/types/posts';
+import type {PreferenceType} from '@mattermost/types/preferences';
 import type {PropertyField} from '@mattermost/types/properties';
 
-import {PropertyTypes} from 'mattermost-redux/action_types';
+import {PreferenceTypes, PropertyTypes} from 'mattermost-redux/action_types';
+import * as PreferenceActions from 'mattermost-redux/actions/preferences';
 import {Client4} from 'mattermost-redux/client';
 import Permissions from 'mattermost-redux/constants/permissions';
 
@@ -20,14 +22,15 @@ import type {FileUpload} from 'components/file_upload/file_upload';
 import type Textbox from 'components/textbox/textbox';
 
 import mergeObjects from 'packages/mattermost-redux/test/merge_objects';
-import {renderWithContext, userEvent, screen, act, createEvent, fireEvent, waitFor} from 'tests/react_testing_utils';
+import {renderWithContext, userEvent, screen, act, createEvent, fireEvent, waitFor, within} from 'tests/react_testing_utils';
 import Constants, {Locations, PostTypes, Preferences, StoragePrefixes} from 'utils/constants';
 import {TestHelper} from 'utils/test_helper';
 
 import type {PostDraft} from 'types/store/draft';
 
-import AdvancedTextEditor from './advanced_text_editor';
+import AdvancedTextEditor, {messageUsesFullWidth} from './advanced_text_editor';
 import type {Props} from './advanced_text_editor';
+import {COMPOSER_PLUS_TOUR_TIP_PREFERENCE} from './composer_plus_tour_tip';
 
 jest.mock('actions/views/drafts', () => ({
     ...jest.requireActual('actions/views/drafts'),
@@ -210,7 +213,29 @@ const baseProps = {
     replyToLastPost: jest.fn(),
 };
 
+// Opens the field picker from the + menu's Add attributes row. Both composers
+// can be mounted at once, hence the index.
+async function openAttributesPicker(composerIndex = 0) {
+    await userEvent.click(screen.getAllByRole('button', {name: 'Message options'})[composerIndex]);
+    await userEvent.click(await screen.findByRole('menuitem', {name: 'Add attributes'}));
+    await screen.findByRole('menu', {name: 'Add an attribute'});
+}
+
 describe('components/avanced_text_editor/advanced_text_editor', () => {
+    describe('messageUsesFullWidth', () => {
+        it('keeps a short line beside the plus', () => {
+            expect(messageUsesFullWidth(120, 1, 400)).toBe(false);
+        });
+
+        it('uses the full width once the line reaches the plus', () => {
+            expect(messageUsesFullWidth(400, 1, 400)).toBe(true);
+        });
+
+        it('uses the full width when the message breaks onto another line', () => {
+            expect(messageUsesFullWidth(40, 2, 400)).toBe(true);
+        });
+    });
+
     afterEach(() => {
         jest.useRealTimers();
     });
@@ -1058,9 +1083,19 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
 
             expect(textbox).toHaveValue('');
 
-            // Open the emoji picker and select an emoji
+            // The formatting-bar control opens the picker from that button.
             await userEvent.click(screen.getByRole('button', {name: 'select an emoji'}));
+            await waitFor(() => {
+                expect(screen.getByRole('button', {name: 'blush emoji'})).toBeInTheDocument();
+            });
+            const barSurface = document.querySelector('.emoji-picker-surface');
+            expect(barSurface).toHaveClass('emoji-picker-surface--origin-bottom');
+            expect(barSurface).not.toHaveClass('emoji-picker-surface--origin-bottom-left');
+            expect(screen.queryByRole('menu', {name: 'Message options'})).not.toBeInTheDocument();
             await userEvent.click(screen.getByRole('button', {name: 'blush emoji'}));
+            await waitFor(() => {
+                expect(screen.queryByRole('button', {name: 'blush emoji'})).not.toBeInTheDocument();
+            });
 
             expect(textbox).toHaveFocus();
             expect(textbox).toHaveValue('\uD83D\uDE0A ');
@@ -1069,6 +1104,9 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
 
             // Do it again
             await userEvent.click(screen.getByRole('button', {name: 'select an emoji'}));
+            await waitFor(() => {
+                expect(screen.getByRole('button', {name: 'relaxed emoji'})).toBeInTheDocument();
+            });
             await userEvent.click(screen.getByRole('button', {name: 'relaxed emoji'}));
 
             expect(textbox).toHaveFocus();
@@ -1091,6 +1129,9 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
 
             // Open the emoji picker and select an emoji
             await userEvent.click(screen.getByRole('button', {name: 'select an emoji'}));
+            await waitFor(() => {
+                expect(screen.getByRole('button', {name: 'blush emoji'})).toBeInTheDocument();
+            });
             await userEvent.click(screen.getByRole('button', {name: 'blush emoji'}));
 
             expect(textbox).toHaveFocus();
@@ -1117,6 +1158,9 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
 
             // Open the emoji picker and select an emoji
             await userEvent.click(screen.getByRole('button', {name: 'select an emoji'}));
+            await waitFor(() => {
+                expect(screen.getByRole('button', {name: 'blush emoji'})).toBeInTheDocument();
+            });
             await userEvent.click(screen.getByRole('button', {name: 'blush emoji'}));
 
             expect(textbox).toHaveFocus();
@@ -1143,6 +1187,9 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
 
             // Open the emoji picker and select an emoji
             await userEvent.click(screen.getByRole('button', {name: 'select an emoji'}));
+            await waitFor(() => {
+                expect(screen.getByRole('button', {name: 'blush emoji'})).toBeInTheDocument();
+            });
             await userEvent.click(screen.getByRole('button', {name: 'blush emoji'}));
 
             expect(textbox).toHaveFocus();
@@ -1209,6 +1256,247 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
             expect(screen.getByPlaceholderText(
                 'This channel is read-only. Only members with permission can post here. (encrypted)',
             )).toBeInTheDocument();
+        });
+    });
+
+    describe('composer plus menu', () => {
+        const flagOn = mergeObjects(initialState, {
+            entities: {
+                general: {
+                    config: {
+                        FeatureFlagPostAttributes: 'true',
+                    },
+                },
+            },
+        });
+
+        const openMenu = async () => {
+            await userEvent.click(screen.getByRole('button', {name: 'Message options'}));
+        };
+
+        it('omits Add attributes when no attribute can be added, and offers formatting', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                />,
+                flagOn,
+            );
+
+            await openMenu();
+
+            expect(screen.queryByRole('menuitem', {name: 'Add attributes'})).not.toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Hide formatting'})).toBeInTheDocument();
+        });
+
+        describe('plugin upload methods', () => {
+            const action = jest.fn();
+            const withUploadMethod = mergeObjects(initialState, {
+                entities: {
+                    general: {
+                        config: {
+                            EnableFileAttachments: 'true',
+                        },
+                    },
+                },
+                plugins: {
+                    components: {
+                        FileUploadMethod: [{
+                            id: 'demo-upload',
+                            pluginId: 'demo-plugin',
+                            text: 'Upload using Demo Plugin',
+                            icon: <i className='fa fa-cloud'/>,
+                            action,
+                        }],
+                    },
+                },
+            });
+
+            beforeEach(() => {
+                action.mockClear();
+            });
+
+            it('lists a plugin upload source under Attach files', async () => {
+                renderWithContext(
+                    <AdvancedTextEditor
+                        {...baseProps}
+                    />,
+                    withUploadMethod,
+                );
+
+                await openMenu();
+
+                expect(screen.getByRole('menuitem', {name: 'Attach files'})).toBeInTheDocument();
+                expect(screen.getByRole('menuitem', {name: 'Upload using Demo Plugin'})).toBeInTheDocument();
+            });
+
+            it('hands the plugin the composer upload so its files get the usual checks', async () => {
+                renderWithContext(
+                    <AdvancedTextEditor
+                        {...baseProps}
+                    />,
+                    withUploadMethod,
+                );
+
+                await openMenu();
+                await userEvent.click(screen.getByRole('menuitem', {name: 'Upload using Demo Plugin'}));
+
+                expect(action).toHaveBeenCalledTimes(1);
+                expect(action).toHaveBeenCalledWith(expect.any(Function));
+            });
+
+            it('shows no plugin upload source when uploads are off', async () => {
+                renderWithContext(
+                    <AdvancedTextEditor
+                        {...baseProps}
+                    />,
+                    mergeObjects(withUploadMethod, {
+                        entities: {
+                            general: {
+                                config: {
+                                    EnableFileAttachments: 'false',
+                                },
+                            },
+                        },
+                    }),
+                );
+
+                await openMenu();
+
+                expect(screen.queryByRole('menuitem', {name: 'Upload using Demo Plugin'})).not.toBeInTheDocument();
+            });
+        });
+
+        it('sits on the left of the composer', () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                />,
+                flagOn,
+            );
+
+            const plus = screen.getByTestId('composer-plus');
+            const menu = screen.getByRole('button', {name: 'Message options'});
+            const send = screen.getByTestId('SendMessageButton');
+
+            expect(plus).toContainElement(menu);
+            expect(menu).toHaveClass('agent-composer-menu-button');
+            expect(document.querySelector('.AdvancedTextEditor')).toHaveClass('AdvancedTextEditor--plus');
+            expect(plus.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        });
+
+        it('points a tour tip at the centre channel plus until it has been seen', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                />,
+                initialState,
+            );
+
+            const tourPoint = screen.getByTestId('composer-plus-tour');
+            expect(tourPoint).toHaveAttribute('data-anchor-id', 'agentComposerMenuButton');
+            expect(tourPoint).toHaveAttribute('data-pointer-position', 'bottom-left');
+            expect(screen.queryByText('Message options moved here')).not.toBeInTheDocument();
+
+            await userEvent.click(within(tourPoint).getByRole('button', {name: 'Open tip'}));
+
+            expect(screen.getByText('Message options moved here')).toBeInTheDocument();
+            expect(screen.getByText('Attach files from this button. Emoji, message priority, and AI actions are in the formatting bar.')).toBeInTheDocument();
+        });
+
+        it('tells the plus tour that emoji and priority are in the menu when the formatting bar is hidden', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                />,
+                mergeObjects(initialState, {
+                    entities: {
+                        preferences: {
+                            myPreferences: {
+                                [`${Preferences.ADVANCED_TEXT_EDITOR}--post`]: {
+                                    category: Preferences.ADVANCED_TEXT_EDITOR,
+                                    name: 'post',
+                                    user_id: currentUserId,
+                                    value: 'true',
+                                },
+                            },
+                        },
+                    },
+                }),
+            );
+
+            const tourPoint = screen.getByTestId('composer-plus-tour');
+            await userEvent.click(within(tourPoint).getByRole('button', {name: 'Open tip'}));
+
+            expect(screen.getByText('Attach files, add an emoji, set a priority, and open formatting from this button. Skills and AI rewrite show up here when they are available.')).toBeInTheDocument();
+        });
+
+        it('does not show the plus tour tip in a reply', () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    location={Locations.RHS_COMMENT}
+                    rootId='root-post-id'
+                />,
+                initialState,
+            );
+
+            expect(screen.queryByTestId('composer-plus-tour')).not.toBeInTheDocument();
+        });
+
+        it('does not show the plus tour tip after it has been seen', () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                />,
+                mergeObjects(initialState, {
+                    entities: {
+                        preferences: {
+                            myPreferences: {
+                                [`${COMPOSER_PLUS_TOUR_TIP_PREFERENCE}--${currentUserId}`]: {
+                                    category: COMPOSER_PLUS_TOUR_TIP_PREFERENCE,
+                                    name: currentUserId,
+                                    user_id: currentUserId,
+                                    value: '1',
+                                },
+                            },
+                        },
+                    },
+                }),
+            );
+
+            expect(screen.queryByTestId('composer-plus-tour')).not.toBeInTheDocument();
+        });
+
+        it('removes the plus tour when the plus menu opens', async () => {
+            const savePreferences = jest.spyOn(PreferenceActions, 'savePreferences').mockImplementation(((_userId: string, preferences: PreferenceType[]) => (dispatch: (action: {type: string; data: PreferenceType[]}) => void) => {
+                dispatch({
+                    type: PreferenceTypes.RECEIVED_PREFERENCES,
+                    data: preferences,
+                });
+                return {data: true};
+            }) as unknown as typeof PreferenceActions.savePreferences);
+
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                />,
+                initialState,
+            );
+
+            expect(screen.getByTestId('composer-plus-tour')).toBeInTheDocument();
+            await userEvent.click(screen.getByRole('button', {name: 'Message options'}));
+
+            await waitFor(() => {
+                expect(screen.queryByTestId('composer-plus-tour')).not.toBeInTheDocument();
+            });
+            expect(savePreferences).toHaveBeenCalledWith(currentUserId, [{
+                user_id: currentUserId,
+                category: COMPOSER_PLUS_TOUR_TIP_PREFERENCE,
+                name: currentUserId,
+                value: '1',
+            }]);
+
+            savePreferences.mockRestore();
         });
     });
 
@@ -1388,13 +1676,13 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
         // One field the user can still add, which is what puts the `+` on screen.
         const flagOn = withFields([priorityField]);
 
-        // Picks a field from the `+` in a composer's action row. Both composers
+        // Picks a field from the + menu's Add attributes row. Both composers
         // can be mounted at once, hence the index. An option field's chip opens
         // its value menu; the first option is picked there, because closing it
         // empty would un-stage the field, and the next step starts from a clean
         // page.
         async function pickFromActionRow(fieldName: string, composerIndex = 0) {
-            await userEvent.click(screen.getAllByTestId('post-attributes-composer-add')[composerIndex]);
+            await openAttributesPicker(composerIndex);
             await userEvent.click(screen.getByTestId(`post-attribute-add-${fieldName}`));
             await waitFor(() => expect(screen.getAllByTestId(`post-attribute-chip-${fieldName}`)).toHaveLength(composerIndex + 1));
 
@@ -1475,7 +1763,7 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
             expect(screen.queryByTestId('post-attributes-composer-add')).not.toBeInTheDocument();
         });
 
-        it('sits before the formatting toggle in the action row', () => {
+        it('is a row in the plus menu, not a button beside send', async () => {
             renderWithContext(
                 <AdvancedTextEditor
                     {...baseProps}
@@ -1483,10 +1771,12 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
                 flagOn,
             );
 
-            const add = screen.getByLabelText('Add attributes');
-            const formatting = screen.getByLabelText('formatting');
+            // The picker's trigger is there only to open from the + button. It is invisible.
+            expect(screen.getByTestId('post-attributes-composer-add')).toHaveClass('PostAttributesFieldPicker__trigger--hidden');
 
-            expect(add.compareDocumentPosition(formatting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            await userEvent.click(screen.getByRole('button', {name: 'Message options'}));
+
+            expect(await screen.findByRole('menuitem', {name: 'Add attributes'})).toBeInTheDocument();
         });
 
         it('opens the field picker, and picking a field stages its chip', async () => {
@@ -1499,11 +1789,9 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
                 withFields([priorityField, spareField]),
             );
 
-            const add = screen.getByTestId('post-attributes-composer-add');
-            expect(add).not.toHaveAttribute('aria-disabled');
             expect(screen.queryByTestId('post-attribute-chip-priority')).not.toBeInTheDocument();
 
-            await userEvent.click(add);
+            await openAttributesPicker();
 
             expect(screen.getByRole('menu', {name: 'Add an attribute'})).toBeInTheDocument();
             await userEvent.click(screen.getByTestId('post-attribute-add-priority'));
@@ -1544,7 +1832,7 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
             expect(screen.queryByTestId('post-attributes-add')).not.toBeInTheDocument();
             await pickFromActionRow('priority');
 
-            await userEvent.click(screen.getByTestId('post-attributes-composer-add'));
+            await openAttributesPicker();
             const fromButton = screen.getAllByRole('menuitem').map((item) => item.getAttribute('data-testid'));
             await userEvent.keyboard('{Escape}');
             await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
@@ -1579,7 +1867,7 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
             expect(screen.queryByTestId('post-attributes-composer')).not.toBeInTheDocument();
             expect(screen.queryByTestId('post-attribute-chip-classification')).not.toBeInTheDocument();
 
-            await userEvent.click(screen.getByTestId('post-attributes-composer-add'));
+            await openAttributesPicker();
             await userEvent.click(screen.getByTestId('post-attribute-add-classification'));
             await waitFor(() => expect(screen.getByTestId('post-attribute-chip-classification')).toBeInTheDocument());
 
@@ -1792,6 +2080,703 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
         });
     });
 
+    describe('agent mode', () => {
+        const chromeState = mergeObjects(initialState, {
+            entities: {
+                general: {
+                    config: {
+                        EnableEmojiPicker: 'true',
+                        EnableFileAttachments: 'true',
+                        PostPriority: 'true',
+                        ScheduledPosts: 'true',
+                        EnableBurnOnRead: 'true',
+                        FeatureFlagPostAttributes: 'true',
+                    },
+                    license: {
+                        IsLicensed: 'true',
+                        SkuShortName: 'advanced',
+                    },
+                },
+            },
+            plugins: {
+                components: {
+                    AIActionMenuItem: [{
+                        id: 'ai-item',
+                        pluginId: 'agents',
+                        icon: null,
+                        text: 'Use a skill',
+                        sortOrder: 0,
+                        action: () => {},
+                    }],
+                },
+            },
+        });
+
+        const openMenu = async () => {
+            await userEvent.click(screen.getByRole('button', {name: 'Message options'}));
+        };
+
+        const expectBurnBesidePriority = () => {
+            const bar = screen.getByTestId('formattingBarContainer');
+            const buttons = Array.from(bar.querySelectorAll('button'));
+            const priorityIndex = buttons.findIndex((button) => button.getAttribute('aria-label') === 'Message priority');
+            const burnIndex = buttons.findIndex((button) => (/burn-on-read/i).test(button.getAttribute('aria-label') || ''));
+            expect(priorityIndex).toBeGreaterThanOrEqual(0);
+            expect(burnIndex).toBe(priorityIndex + 1);
+        };
+
+        it('puts emoji, priority, burn-on-read, and AI actions in the formatting bar, and the rest in the left plus', async () => {
+            renderWithContext(
+                <AdvancedTextEditor {...baseProps}/>,
+                chromeState,
+            );
+
+            expect(screen.getByTestId('formattingBarContainer')).toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'Schedule message'})).toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'Message priority'})).toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'select an emoji'})).toBeInTheDocument();
+            expect(screen.getByRole('button', {name: /burn-on-read/i})).toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'AI Actions'})).toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'Message options'})).toBeInTheDocument();
+            expect(screen.getByTestId('SendMessageButton')).toBeInTheDocument();
+            const channelSend = screen.getByTestId('SendMessageButton').closest('.splitSendButton');
+            expect(channelSend).not.toHaveClass('splitSendButton--round');
+            expect(document.querySelector('.AdvancedTextEditor')).not.toHaveClass('AdvancedTextEditor--plus-overlay');
+            expect(document.getElementById('createPostFileDropOverlay')).not.toHaveClass('file-overlay--pill');
+            expect(screen.getByText('Drop a file to upload it.')).toBeInTheDocument();
+            expect(screen.queryByTestId('post-attributes-composer-add')).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'attachment'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'formatting'})).not.toBeInTheDocument();
+            expect(document.querySelector('.AdvancedTextEditor')).not.toHaveClass('AdvancedTextEditor--agent');
+
+            const bar = screen.getByTestId('formattingBarContainer');
+            expect(bar).toContainElement(screen.getByRole('button', {name: 'Message priority'}));
+            expect(bar).toContainElement(screen.getByRole('button', {name: 'select an emoji'}));
+            expect(bar).toContainElement(screen.getByRole('button', {name: /burn-on-read/i}));
+            expect(bar).toContainElement(screen.getByRole('button', {name: 'AI Actions'}));
+            expectBurnBesidePriority();
+
+            await openMenu();
+            expect(screen.queryByRole('menuitem', {name: 'Message priority'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Emoji'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Burn-on-read'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Use a skill'})).not.toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Hide formatting'})).toBeInTheDocument();
+        });
+
+        it('opens message priority in place of the plus menu', async () => {
+            renderWithContext(
+                <AdvancedTextEditor {...baseProps}/>,
+                mergeObjects(chromeState, {
+                    entities: {preferences: {myPreferences: {
+                        [`${Preferences.ADVANCED_TEXT_EDITOR}--post`]: {
+                            category: Preferences.ADVANCED_TEXT_EDITOR,
+                            name: 'post',
+                            user_id: currentUserId,
+                            value: 'true',
+                        },
+                    }}},
+                }),
+            );
+
+            await openMenu();
+            fireEvent.mouseEnter(screen.getByRole('menuitem', {name: 'Message priority', hidden: true}));
+            expect(screen.queryByRole('menuitemradio', {name: 'Standard'})).not.toBeInTheDocument();
+
+            fireEvent.click(screen.getByRole('menuitem', {name: 'Message priority', hidden: true}));
+            await waitFor(() => {
+                expect(screen.queryByRole('menu', {name: 'Message options'})).not.toBeInTheDocument();
+                expect(screen.getByRole('menuitemradio', {name: 'Standard'})).toBeInTheDocument();
+            });
+        });
+
+        it('hides channel chrome and keeps send', () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            expect(screen.queryByRole('button', {name: 'formatting'})).not.toBeInTheDocument();
+            expect(screen.queryByTestId('formattingBarContainer')).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'Message priority'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'Schedule message'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'AI Actions'})).not.toBeInTheDocument();
+            expect(screen.queryByTestId('post-attributes-composer-add')).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'attachment'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'select an emoji'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: /burn-on-read/i})).not.toBeInTheDocument();
+            expect(screen.getByRole('button', {name: 'Message options'})).toBeInTheDocument();
+            expect(screen.getByTestId('SendMessageButton')).toBeInTheDocument();
+        });
+
+        it('uses a circular send button and a pill drop label', () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            const send = screen.getByTestId('SendMessageButton');
+            expect(send.closest('.splitSendButton')).toHaveClass('splitSendButton--round');
+            expect(send.querySelector('.SendMessageButton__icon')).toBeInTheDocument();
+            expect(document.querySelector('.AdvancedTextEditor')).toHaveClass('AdvancedTextEditor--plus-overlay');
+            expect(document.querySelector('.AdvancedTextEditor__send')).toContainElement(send);
+
+            const overlay = document.getElementById('agentComposerFileDropOverlay_CENTER_new');
+            expect(overlay).toHaveClass('file-overlay--pill');
+            expect(overlay).toHaveTextContent('Drop file to attach');
+            expect(screen.queryByText('Drop a file to upload it.')).not.toBeInTheDocument();
+        });
+
+        it('starts as one line while the formatting bar is hidden', () => {
+            const hiddenBar = {
+                [`${Preferences.ADVANCED_TEXT_EDITOR}--post`]: {
+                    category: Preferences.ADVANCED_TEXT_EDITOR,
+                    name: 'post',
+                    user_id: currentUserId,
+                    value: 'true',
+                },
+                [`${Preferences.ADVANCED_TEXT_EDITOR}--comment`]: {
+                    category: Preferences.ADVANCED_TEXT_EDITOR,
+                    name: 'comment',
+                    user_id: currentUserId,
+                    value: 'true',
+                },
+            };
+
+            const center = renderWithContext(
+                <AdvancedTextEditor {...baseProps}/>,
+                mergeObjects(chromeState, {
+                    entities: {preferences: {myPreferences: hiddenBar}},
+                }),
+            );
+
+            expect(screen.queryByTestId('formattingBarContainer')).not.toBeInTheDocument();
+            expect(document.querySelector('.AdvancedTextEditor')).toHaveClass('AdvancedTextEditor--plus-overlay');
+            center.unmount();
+
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    location={Locations.RHS_COMMENT}
+                    rootId='root-post-id'
+                />,
+                mergeObjects(chromeState, {
+                    entities: {preferences: {myPreferences: hiddenBar}},
+                }),
+            );
+
+            expect(screen.queryByTestId('formattingBarContainer')).not.toBeInTheDocument();
+            expect(document.querySelector('.AdvancedTextEditor')).toHaveClass('AdvancedTextEditor--plus-overlay');
+        });
+
+        it('puts the + on the left of the composer and send at the end', () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            const plus = screen.getByTestId('composer-plus');
+            const menu = screen.getByRole('button', {name: 'Message options'});
+            const send = screen.getByTestId('SendMessageButton');
+
+            expect(plus).toContainElement(menu);
+            expect(menu).toHaveClass('agent-composer-menu-button');
+            expect(plus.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(document.querySelector('.AdvancedTextEditor')).toHaveClass('AdvancedTextEditor--agent');
+            const controls = document.querySelector('.AdvancedTextEditor__agent-controls');
+            const textbox = screen.getByTestId('post_textbox');
+            expect(controls).toContainElement(plus);
+            expect(controls).toContainElement(send);
+            expect(textbox.compareDocumentPosition(controls!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(plus.compareDocumentPosition(document.querySelector('.AutoHeight')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        });
+
+        it('omits Add attributes when post attributes are off', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                mergeObjects(chromeState, {
+                    entities: {
+                        general: {
+                            config: {
+                                FeatureFlagPostAttributes: 'false',
+                            },
+                        },
+                    },
+                }),
+            );
+
+            await openMenu();
+
+            expect(screen.queryByTestId('post-attributes-composer-add')).not.toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Attach files'})).toBeInTheDocument();
+        });
+
+        it('puts attach, emoji, and formatting in the + menu', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            await openMenu();
+
+            expect(screen.queryByRole('button', {name: /burn-on-read/i})).not.toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Attach files'})).toHaveFocus();
+            expect(screen.getByRole('menuitem', {name: 'Emoji'})).toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Message priority'})).toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Burn-on-read'})).toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Use a skill'})).toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Show formatting'})).toBeInTheDocument();
+
+            expect(screen.queryByRole('menuitem', {name: 'Add attributes'})).not.toBeInTheDocument();
+        });
+
+        it('opens the formatting bar for this composer without saving the shared preference', async () => {
+            const savePreferences = jest.spyOn(PreferenceActions, 'savePreferences');
+
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            await openMenu();
+            await userEvent.click(screen.getByRole('menuitem', {name: 'Show formatting'}));
+
+            await waitFor(() => {
+                expect(screen.getByTestId('formattingBarContainer')).toBeInTheDocument();
+            });
+            expect(document.querySelector('.AdvancedTextEditor')).not.toHaveClass('AdvancedTextEditor--plus-overlay');
+
+            await openMenu();
+            expect(screen.getByRole('menuitem', {name: 'Hide formatting'})).toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Message priority'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Emoji'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Burn-on-read'})).not.toBeInTheDocument();
+            await userEvent.keyboard('{Escape}');
+            await waitFor(() => {
+                expect(document.querySelector('.menu_menuStyled')).not.toBeInTheDocument();
+            });
+            const textbox = screen.getByTestId('post_textbox');
+            const bar = screen.getByTestId('formattingBarContainer');
+            const controls = document.querySelector('.AdvancedTextEditor__agent-controls');
+            expect(controls).toContainElement(bar);
+            expect(textbox.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(bar).toContainElement(screen.getByRole('button', {name: 'Message priority'}));
+            expect(bar).toContainElement(screen.getByRole('button', {name: 'select an emoji'}));
+            expect(bar).toContainElement(screen.getByRole('button', {name: /burn-on-read/i}));
+            expect(bar).toContainElement(screen.getByRole('button', {name: 'AI Actions'}));
+            expectBurnBesidePriority();
+            expect(screen.queryByRole('menuitem', {name: 'Use a skill'})).not.toBeInTheDocument();
+            expect(savePreferences).not.toHaveBeenCalledWith(currentUserId, expect.arrayContaining([
+                expect.objectContaining({category: Preferences.ADVANCED_TEXT_EDITOR}),
+            ]));
+
+            savePreferences.mockRestore();
+        });
+
+        it('opens the file picker from the + menu', async () => {
+            const clickSpy = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            const input = document.querySelector('input.file-attachment-menu-item-input');
+            expect(input).toBeInTheDocument();
+            expect(input?.closest('[hidden]')).toBeNull();
+
+            const clicksBefore = clickSpy.mock.calls.length;
+            await openMenu();
+            await userEvent.click(screen.getByRole('menuitem', {name: 'Attach files'}));
+
+            expect(clickSpy.mock.calls.length).toBeGreaterThan(clicksBefore);
+
+            clickSpy.mockRestore();
+        });
+
+        it('inserts an emoji chosen from the + menu', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            await openMenu();
+            await userEvent.click(screen.getByRole('menuitem', {name: 'Emoji'}));
+            await waitFor(() => {
+                expect(screen.queryByRole('menu', {name: 'Message options'})).not.toBeInTheDocument();
+                expect(screen.getByRole('button', {name: 'blush emoji'})).toBeInTheDocument();
+            });
+
+            // Above the +, left edge against the button, like the other replacements.
+            expect(document.querySelector('.emoji-picker-surface')).toHaveClass('emoji-picker-surface--origin-bottom-left');
+
+            await userEvent.click(screen.getByRole('button', {name: 'blush emoji'}));
+            expect(screen.getByTestId('post_textbox')).toHaveValue('\uD83D\uDE0A ');
+        });
+
+        it('keeps markdown shortcuts working while the formatting bar is closed', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                chromeState,
+            );
+
+            const textbox = screen.getByTestId('post_textbox') as HTMLTextAreaElement;
+            await userEvent.type(textbox, 'hello');
+            textbox.setSelectionRange(0, 5);
+            fireEvent.keyDown(textbox, {key: 'b', keyCode: 66, ctrlKey: true});
+
+            expect(textbox).toHaveValue('**hello**');
+            expect(screen.queryByTestId('formattingBarContainer')).not.toBeInTheDocument();
+        });
+
+        it('keeps the rich text editor and starts with its formatting bar closed', () => {
+            const rect = () => ({top: 0, right: 0, bottom: 0, left: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => {}}) as DOMRect;
+            const originalRects = Range.prototype.getClientRects;
+            const originalRect = Range.prototype.getBoundingClientRect;
+            Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+            Range.prototype.getBoundingClientRect = rect;
+
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                mergeObjects(chromeState, {
+                    entities: {
+                        general: {config: {FeatureFlagWysiwygEditor: 'true'}},
+                        preferences: {
+                            myPreferences: {
+                                [`${Preferences.CATEGORY_DISPLAY_SETTINGS}--${Preferences.WYSIWYG_EDITOR}`]: {
+                                    category: Preferences.CATEGORY_DISPLAY_SETTINGS,
+                                    name: Preferences.WYSIWYG_EDITOR,
+                                    user_id: currentUserId,
+                                    value: 'true',
+                                },
+                            },
+                        },
+                    },
+                }),
+            );
+
+            expect(document.querySelector('.ProseMirror')).toBeInTheDocument();
+            expect(screen.queryByTestId('formattingBarContainer')).not.toBeInTheDocument();
+            expect(screen.getByTestId('SendMessageButton')).toBeInTheDocument();
+
+            Range.prototype.getClientRects = originalRects;
+            Range.prototype.getBoundingClientRect = originalRect;
+        });
+
+        it('opens the link popover from the keyboard while the formatting bar stays closed', () => {
+            const rect = () => ({top: 0, right: 0, bottom: 0, left: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => {}}) as DOMRect;
+            const originalRects = Range.prototype.getClientRects;
+            const originalRect = Range.prototype.getBoundingClientRect;
+            Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+            Range.prototype.getBoundingClientRect = rect;
+
+            const {rerender} = renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                mergeObjects(chromeState, {
+                    entities: {
+                        general: {config: {FeatureFlagWysiwygEditor: 'true'}},
+                        preferences: {
+                            myPreferences: {
+                                [`${Preferences.CATEGORY_DISPLAY_SETTINGS}--${Preferences.WYSIWYG_EDITOR}`]: {
+                                    category: Preferences.CATEGORY_DISPLAY_SETTINGS,
+                                    name: Preferences.WYSIWYG_EDITOR,
+                                    user_id: currentUserId,
+                                    value: 'true',
+                                },
+                            },
+                        },
+                    },
+                }),
+            );
+
+            const editor = document.querySelector('.ProseMirror');
+            expect(editor).toBeInTheDocument();
+            fireEvent.keyDown(editor!, {key: 'k', keyCode: 75, ctrlKey: true, altKey: true});
+
+            expect(screen.getByPlaceholderText('Type or paste a link')).toBeInTheDocument();
+            expect(screen.queryByTestId('formattingBarContainer')).not.toBeInTheDocument();
+
+            rerender(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                    channelId={otherChannelId}
+                />,
+            );
+
+            expect(screen.queryByPlaceholderText('Type or paste a link')).not.toBeInTheDocument();
+
+            Range.prototype.getClientRects = originalRects;
+            Range.prototype.getBoundingClientRect = originalRect;
+        });
+
+        it('omits the controls a caller lists, including their labels and tour tip', async () => {
+            const labeledState = mergeObjects(chromeState, {
+                entities: {
+                    preferences: {
+                        myPreferences: {
+                            [`${COMPOSER_PLUS_TOUR_TIP_PREFERENCE}--${currentUserId}`]: {
+                                category: COMPOSER_PLUS_TOUR_TIP_PREFERENCE,
+                                name: currentUserId,
+                                user_id: currentUserId,
+                                value: '1',
+                            },
+                        },
+                    },
+                },
+                storage: {
+                    storage: {
+                        [StoragePrefixes.DRAFT + channelId]: {
+                            value: TestHelper.getPostDraftMock({
+                                message: 'priority draft',
+                                type: PostTypes.BURN_ON_READ as PostType,
+                                metadata: {
+                                    priority: {
+                                        priority: PostPriority.IMPORTANT,
+                                    },
+                                },
+                            }),
+                        },
+                    },
+                },
+            });
+
+            const shown = renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                labeledState,
+            );
+
+            expect(screen.getByTestId('post-priority-label')).toBeInTheDocument();
+            expect(screen.getByTestId('burn-on-read-label')).toBeInTheDocument();
+            expect(screen.queryByTestId('burn-on-read-tour')).not.toBeInTheDocument();
+            await openMenu();
+            expect(screen.getByRole('menuitem', {name: 'Message priority'})).toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Burn-on-read'})).toBeInTheDocument();
+            shown.unmount();
+
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                    hiddenControls={['burnOnRead', 'priority', 'attributes']}
+                />,
+                labeledState,
+            );
+
+            expect(screen.queryByTestId('post-priority-label')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('burn-on-read-label')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('burn-on-read-tour')).not.toBeInTheDocument();
+            await openMenu();
+            expect(screen.queryByRole('menuitem', {name: 'Message priority'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Burn-on-read'})).not.toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Attach files'})).toBeInTheDocument();
+            expect(screen.getByRole('menuitem', {name: 'Emoji'})).toBeInTheDocument();
+            await userEvent.keyboard('{Escape}');
+            await waitFor(() => {
+                expect(document.querySelector('.menu_menuStyled')).not.toBeInTheDocument();
+            });
+            await openMenu();
+            await userEvent.click(screen.getByRole('menuitem', {name: 'Show formatting'}));
+            await waitFor(() => {
+                expect(screen.getByTestId('formattingBarContainer')).toBeInTheDocument();
+            });
+            expect(screen.getByTestId('formattingBarContainer')).toContainElement(screen.getByRole('button', {name: 'select an emoji'}));
+            expect(screen.queryByRole('button', {name: 'Message priority'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: /burn-on-read/i})).not.toBeInTheDocument();
+            expect(screen.queryByRole('menuitem', {name: 'Burn-on-read'})).not.toBeInTheDocument();
+            expect(screen.queryByTestId('burn-on-read-tour')).not.toBeInTheDocument();
+        });
+
+        describe('reply class', () => {
+            it('marks an agent reply composer, which is docked at the bottom of an established chat', () => {
+                renderWithContext(
+                    <AdvancedTextEditor
+                        {...baseProps}
+                        agentMode={true}
+                        location={Locations.RHS_COMMENT}
+                        rootId='root-post-id'
+                    />,
+                    chromeState,
+                );
+
+                expect(document.querySelector('.AdvancedTextEditor')).toHaveClass('AdvancedTextEditor--reply');
+            });
+
+            it('does not mark an agent composer that starts a post, as a new chat does, as a reply', () => {
+                renderWithContext(
+                    <AdvancedTextEditor
+                        {...baseProps}
+                        agentMode={true}
+                    />,
+                    chromeState,
+                );
+
+                expect(document.querySelector('.AdvancedTextEditor')).not.toHaveClass('AdvancedTextEditor--reply');
+            });
+
+            it('does not mark a composer that is not in agent mode', () => {
+                renderWithContext(
+                    <AdvancedTextEditor {...baseProps}/>,
+                    chromeState,
+                );
+
+                expect(document.querySelector('.AdvancedTextEditor')).not.toHaveClass('AdvancedTextEditor--reply');
+            });
+        });
+
+        it('anchors the burn-on-read tour tip to the control that opens it', () => {
+            const seenPlus = mergeObjects(chromeState, {
+                entities: {
+                    preferences: {
+                        myPreferences: {
+                            [`${COMPOSER_PLUS_TOUR_TIP_PREFERENCE}--${currentUserId}`]: {
+                                category: COMPOSER_PLUS_TOUR_TIP_PREFERENCE,
+                                name: currentUserId,
+                                user_id: currentUserId,
+                                value: '1',
+                            },
+                        },
+                    },
+                },
+            });
+
+            const openBar = renderWithContext(
+                <AdvancedTextEditor {...baseProps}/>,
+                seenPlus,
+            );
+            expect(screen.getByTestId('burn-on-read-tour')).toHaveAttribute('data-anchor-id', 'burnOnReadButton');
+            expect(screen.queryByTestId('composer-plus-tour')).not.toBeInTheDocument();
+            openBar.unmount();
+
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                />,
+                seenPlus,
+            );
+            expect(screen.queryByTestId('formattingBarContainer')).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: /burn-on-read/i})).not.toBeInTheDocument();
+            expect(screen.queryByTestId('burn-on-read-tour')).not.toBeInTheDocument();
+        });
+
+        it('holds the burn-on-read tour until the composer plus tour has been seen', async () => {
+            renderWithContext(
+                <AdvancedTextEditor {...baseProps}/>,
+                chromeState,
+            );
+
+            // The bar is open and burn-on-read is in it, but only the plus tour shows.
+            const plusTour = screen.getByTestId('composer-plus-tour');
+            expect(plusTour).toHaveAttribute('data-anchor-id', 'agentComposerMenuButton');
+            expect(screen.getByRole('button', {name: /burn-on-read/i})).toBeInTheDocument();
+            expect(screen.queryByTestId('burn-on-read-tour')).not.toBeInTheDocument();
+            await userEvent.click(within(plusTour).getByRole('button', {name: 'Open tip'}));
+            expect(screen.getByText('Message options moved here')).toBeInTheDocument();
+        });
+
+        it('omits burn-on-read while editing', async () => {
+            renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    isInEditMode={true}
+                />,
+                chromeState,
+            );
+
+            expect(screen.getByTestId('formattingBarContainer')).toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: /burn-on-read/i})).not.toBeInTheDocument();
+            expect(document.querySelector('.BurnOnReadControl')).not.toBeInTheDocument();
+            await openMenu();
+            expect(screen.queryByRole('menuitem', {name: 'Burn-on-read'})).not.toBeInTheDocument();
+        });
+
+        it('disables burn-on-read in the formatting bar while preview is open', async () => {
+            renderWithContext(
+                <AdvancedTextEditor {...baseProps}/>,
+                mergeObjects(chromeState, {
+                    storage: {
+                        storage: {
+                            [StoragePrefixes.DRAFT + channelId]: {
+                                value: TestHelper.getPostDraftMock({
+                                    message: 'hello',
+                                }),
+                            },
+                        },
+                    },
+                }),
+            );
+
+            expect(screen.getByRole('button', {name: /burn-on-read/i})).toBeEnabled();
+            await userEvent.click(screen.getByRole('button', {name: 'preview'}));
+            expect(screen.getByRole('button', {name: /burn-on-read/i})).toBeDisabled();
+        });
+
+        it('lets a plugin replace send, and ignores that slot when the mode is off', () => {
+            const renderSendButton = () => <button type='button'>{'Stop generating'}</button>;
+
+            const {rerender} = renderWithContext(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    agentMode={true}
+                    renderSendButton={renderSendButton}
+                />,
+                chromeState,
+            );
+
+            const stop = screen.getByRole('button', {name: 'Stop generating'});
+            expect(stop).toBeInTheDocument();
+            expect(document.querySelector('.AdvancedTextEditor__send')).toContainElement(stop);
+            expect(screen.queryByTestId('SendMessageButton')).not.toBeInTheDocument();
+
+            rerender(
+                <AdvancedTextEditor
+                    {...baseProps}
+                    renderSendButton={renderSendButton}
+                />,
+            );
+
+            expect(screen.getByTestId('SendMessageButton')).toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'Stop generating'})).not.toBeInTheDocument();
+        });
+    });
+
     describe('staged post attributes', () => {
         const groupId = 'post_attributes_group';
         const options = [
@@ -1861,7 +2846,7 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
         // `classification` is declared `always`, and is still only staged by
         // picking it from the `+` in the action row, like any other field.
         async function stageClassification() {
-            await userEvent.click(screen.getByTestId('post-attributes-composer-add'));
+            await openAttributesPicker();
             await userEvent.click(screen.getByTestId('post-attribute-add-classification'));
             await userEvent.click(await screen.findByRole('menuitemradio', {name: /^SECRET/}));
             await waitFor(() => expect(screen.getByTestId('post-attribute-trigger-classification')).toHaveTextContent('SECRET'));
@@ -2229,7 +3214,7 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
                 );
 
                 // The value menu opens on the pick; nothing is chosen yet.
-                await userEvent.click(screen.getByTestId('post-attributes-composer-add'));
+                await openAttributesPicker();
                 await userEvent.click(screen.getByTestId('post-attribute-add-priority'));
                 await screen.findByRole('menuitemradio', {name: /^SECRET/});
 
@@ -2247,22 +3232,22 @@ describe('components/avanced_text_editor/advanced_text_editor', () => {
 
                 await userEvent.click(burnOnReadButton());
 
-                const add = screen.getByTestId('post-attributes-composer-add');
-                await waitFor(() => expect(add).toBeDisabled());
+                await userEvent.click(screen.getByRole('button', {name: 'Message options'}));
+                const blocked = await screen.findByRole('menuitem', {name: /Add attributes/});
+                expect(blocked).toHaveAttribute('aria-disabled', 'true');
+                expect(within(blocked).getByText('Burn-on-read messages can’t have attributes')).toBeInTheDocument();
 
-                await userEvent.hover(screen.getByTestId('post-attributes-composer-add-blocked'));
-
-                // Another control's tooltip may still be open from the click before.
-                expect((await screen.findByText('Burn-on-read messages can’t have attributes')).closest('[role="tooltip"]')).not.toBeNull();
-
-                await userEvent.click(add);
-                expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+                await userEvent.click(blocked);
+                expect(screen.queryByRole('menu', {name: 'Add an attribute'})).not.toBeInTheDocument();
                 expect(screen.queryByTestId('post-attribute-chip-classification')).not.toBeInTheDocument();
 
+                await userEvent.keyboard('{Escape}');
+                await waitFor(() => expect(screen.queryByRole('menuitem', {name: /Add attributes/})).not.toBeInTheDocument());
                 await userEvent.click(burnOnReadButton());
 
-                await waitFor(() => expect(screen.getByTestId('post-attributes-composer-add')).toBeEnabled());
-                expect(screen.queryByTestId('post-attributes-composer-add-blocked')).not.toBeInTheDocument();
+                await userEvent.click(screen.getByRole('button', {name: 'Message options'}));
+                const enabled = await screen.findByRole('menuitem', {name: 'Add attributes'});
+                expect(enabled).not.toHaveAttribute('aria-disabled', 'true');
             });
 
             it('leaves adding attributes alone when burn-on-read is not available', async () => {

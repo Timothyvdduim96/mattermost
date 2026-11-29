@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {Fragment, useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
@@ -43,6 +43,7 @@ import {
     DropOverlayIdCreatePost,
     DropOverlayIdEditPost, FileUploadOverlay,
 } from 'components/file_upload_overlay/file_upload_overlay';
+import {openMenu} from 'components/menu';
 import PostAttributesComposer from 'components/post_attributes/post_attributes_composer';
 import {useComposerAttributes} from 'components/post_attributes/use_composer_attributes';
 import {useStagedPostAttributes} from 'components/post_attributes/use_staged_post_attributes';
@@ -51,6 +52,7 @@ import SuggestionList from 'components/suggestion/suggestion_list';
 import Textbox from 'components/textbox';
 import type {TextboxElement} from 'components/textbox';
 import type TextboxClass from 'components/textbox/textbox';
+import useMarkTourTipSeen from 'components/tour_point/use_mark_tour_tip_seen';
 import {OnboardingTourSteps, OnboardingTourStepsForGuestUsers, TutorialTourName} from 'components/tours/constant';
 import {SendMessageTour} from 'components/tours/onboarding_tour';
 
@@ -77,19 +79,21 @@ import type {GlobalState} from 'types/store';
 import type {PostDraft} from 'types/store/draft';
 import {isPostDraftEmpty} from 'types/store/draft';
 
+import AgentComposerMenu from './agent_composer_menu';
 import AIActionsMenu from './ai_actions_menu';
+import ComposerPlusTourTip, {COMPOSER_PLUS_TOUR_TIP_PREFERENCE, hasSeenComposerPlusTourTip} from './composer_plus_tour_tip';
 import DoNotDisturbWarning from './do_not_disturb_warning';
 import EditPostFooter from './edit_post_footer';
 import Footer from './footer';
 import FormattingBar from './formatting_bar';
-import {FormattingBarSpacer, Separator} from './formatting_bar/formatting_bar';
+import {FormattingBarSpacer} from './formatting_bar/formatting_bar';
 import type {FormattingBarHandle} from './formatting_bar/formatting_bar';
+import LinkPopover from './formatting_bar/link_popover';
 import MessageWithMentionsFooter from './message_with_mentions_footer';
 import OutOfOfficeWarning from './out_of_office_warning';
 import SendButton from './send_button';
 import ShowFormat from './show_formatting';
 import TexteditorActions from './texteditor_actions';
-import ToggleFormattingBar from './toggle_formatting_bar';
 import UnifiedLabelsWrapper from './unified_labels_wrapper';
 import useBurnOnRead from './use_burn_on_read';
 import {useComposerPlaceholder} from './use_composer_placeholder';
@@ -104,6 +108,9 @@ import useTextboxFocus from './use_textbox_focus';
 import useUploadFiles from './use_upload_files';
 
 import './advanced_text_editor.scss';
+
+/** Host controls a caller may omit. The server still decides which are allowed. */
+export type ComposerControl = 'attributes' | 'burnOnRead' | 'priority';
 
 export type Props = {
 
@@ -128,7 +135,59 @@ export type Props = {
      * Used by plugins to act after the post is made
      */
     afterSubmit?: (response: SubmitPostReturnType) => void;
+
+    /**
+     * Agent chat only. Hides channel controls, starts with the formatting bar
+     * closed, and does not write the shared formatting-bar preference.
+     */
+    agentMode?: boolean;
+
+    /**
+     * In agent mode, replaces the send control. The plugin receives the host
+     * send button and can return it, or a stop control while a thread is
+     * generating. Ignored when agent mode is off, so channel composers stay
+     * as they are.
+     */
+    renderSendButton?: (sendButton: React.ReactNode) => React.ReactNode;
+
+    /**
+     * Host controls to leave out of this composer. A listed control is removed
+     * from the plus menu, the formatting bar, the label row, and its tour tip.
+     * The caller can only hide a control the server would have shown. When
+     * omitted, every allowed control stays.
+     */
+    hiddenControls?: readonly ComposerControl[];
 };
+
+// The + and send share the first line. Once the text is wider than the room
+// beside them, or the user breaks a line, the text uses the full width and
+// those buttons sit on the row under it.
+const PLUS_ROW_CLEARANCE = 46;
+
+export function messageUsesFullWidth(longestLineWidth: number, lineCount: number, roomBesideButtons: number): boolean {
+    return lineCount > 1 || longestLineWidth >= roomBesideButtons;
+}
+
+function measureLongestLine(text: string, fontSource: Element): number {
+    const style = window.getComputedStyle(fontSource);
+    const probe = document.createElement('span');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.position = 'absolute';
+    probe.style.visibility = 'hidden';
+    probe.style.whiteSpace = 'pre';
+    probe.style.font = style.font;
+    probe.style.letterSpacing = style.letterSpacing;
+    probe.style.wordSpacing = style.wordSpacing;
+    document.body.appendChild(probe);
+
+    let max = 0;
+    for (const line of text.split('\n')) {
+        probe.textContent = line;
+        max = Math.max(max, probe.offsetWidth);
+    }
+    probe.remove();
+    return max;
+}
 
 const AdvancedTextEditor = ({
     location,
@@ -140,7 +199,14 @@ const AdvancedTextEditor = ({
     isInEditMode = false,
     afterSubmit,
     storageKey,
+    agentMode = false,
+    renderSendButton,
+    hiddenControls,
 }: Props) => {
+    const hideAttributes = hiddenControls?.includes('attributes') === true;
+    const hideBurnOnRead = hiddenControls?.includes('burnOnRead') === true;
+    const hidePriority = hiddenControls?.includes('priority') === true;
+
     // rootId is typed as required, but plugins reach this component through the untyped
     // window.Components bridge and may omit it. Every draft carries '' rather than undefined
     // for a non-thread composer, so an undefined prop desyncs the id comparisons below.
@@ -189,6 +255,7 @@ const AdvancedTextEditor = ({
     const badConnection = useSelector((state: GlobalState) => connectionErrorCount(state) > 1);
     const maxPostSize = useSelector((state: GlobalState) => parseInt(getConfig(state).MaxPostSize || '', 10) || Constants.DEFAULT_CHARACTER_LIMIT);
     const canUploadFiles = useSelector((state: GlobalState) => canUploadFilesAccordingToConfig(getConfig(state)));
+    const pluginUploadMethods = useSelector((state: GlobalState) => state.plugins.components.FileUploadMethod);
     const fullWidthTextBox = useSelector((state: GlobalState) => get(state, Preferences.CATEGORY_DISPLAY_SETTINGS, Preferences.CHANNEL_DISPLAY_MODE, Preferences.CHANNEL_DISPLAY_MODE_DEFAULT) === Preferences.CHANNEL_DISPLAY_MODE_FULL_SCREEN);
     const isFormattingBarHidden = useSelector((state: GlobalState) => {
         const preferenceName = getFormattingBarPreferenceName();
@@ -248,7 +315,11 @@ const AdvancedTextEditor = ({
 
         return enableTutorial && (tutorialStep === tourStep);
     });
+    const hasSeenComposerPlusTour = useSelector(hasSeenComposerPlusTourTip);
+    const dismissComposerPlusTour = useMarkTourTipSeen(COMPOSER_PLUS_TOUR_TIP_PREFERENCE);
 
+    const [plusButtonWrapper, setPlusButtonWrapper] = useState<HTMLDivElement | null>(null);
+    const attributesPickerId = `postAttributesButton-${useId()}`;
     const editorActionsRef = useRef<HTMLDivElement>(null);
     const editorBodyRef = useRef<HTMLDivElement>(null);
     const textboxRef = useRef<TextboxClass>(null);
@@ -269,6 +340,8 @@ const AdvancedTextEditor = ({
     const [isMessageLong, setIsMessageLong] = useState(false);
     const [renderScrollbar, setRenderScrollbar] = useState(false);
     const [keepEditorInFocus, setKeepEditorInFocus] = useState(false);
+    const [agentFormattingBarOpen, setAgentFormattingBarOpen] = useState(false);
+    const [agentLinkPopoverOpen, setAgentLinkPopoverOpen] = useState(false);
     const stagedAttributes = useStagedPostAttributes();
     const clearStagedAttributes = stagedAttributes.clear;
 
@@ -278,7 +351,10 @@ const AdvancedTextEditor = ({
 
     const readOnlyChannel = !canPost || !writeAllowedByPolicy;
     const hasDraftMessage = Boolean(draft.message);
-    const showFormattingBar = !isFormattingBarHidden && !readOnlyChannel;
+
+    // Agent chat starts closed and toggles for this composer only. The channel
+    // composer still follows the shared preference.
+    const showFormattingBar = (agentMode ? agentFormattingBarOpen : !isFormattingBarHidden) && !readOnlyChannel;
     const enableSharedChannelsDMs = useSelector((state: GlobalState) => getFeatureFlagValue(state, 'EnableSharedChannelsDMs') === 'true');
     const postAttributesEnabled = useSelector(isPostAttributesEnabled);
     const wysiwygEnabled = useSelector(getWysiwygEditorPreference);
@@ -382,7 +458,14 @@ const AdvancedTextEditor = ({
                 return;
             }
             if (mode === 'link') {
-                formattingBarRef.current?.openLinkPopover();
+                if (formattingBarRef.current) {
+                    formattingBarRef.current.openLinkPopover();
+                } else if (agentMode) {
+                    // The bar is unmounted while closed, so the shortcut cannot
+                    // reach its popover. Open the same popover here and leave
+                    // the bar closed.
+                    setAgentLinkPopoverOpen(true);
+                }
                 return;
             }
             applyWysiwygFormatting(editor, mode);
@@ -413,9 +496,14 @@ const AdvancedTextEditor = ({
                 Utils.setSelectionRange(textbox, res.selectionStart, res.selectionEnd);
             }
         });
-    }, [showPreview, wysiwygEnabled, handleDraftChange]);
+    }, [agentMode, showPreview, wysiwygEnabled, handleDraftChange]);
 
     const toggleAdvanceTextEditor = useCallback(() => {
+        if (agentMode) {
+            setAgentFormattingBarOpen((open) => !open);
+            return;
+        }
+
         dispatch(savePreferences(currentUserId, [{
             category: Preferences.ADVANCED_TEXT_EDITOR,
             user_id: currentUserId,
@@ -424,20 +512,41 @@ const AdvancedTextEditor = ({
             name: getFormattingBarPreferenceName(),
             value: String(!isFormattingBarHidden),
         }]));
-    }, [dispatch, currentUserId, getFormattingBarPreferenceName, isFormattingBarHidden]);
+    }, [agentMode, dispatch, currentUserId, getFormattingBarPreferenceName, isFormattingBarHidden]);
 
     const pluginItems = usePluginItems(draft, textboxRef, handleDraftChange);
     const focusTextbox = useTextboxFocus(textboxRef, channelId, isRHS, canPost, wysiwygRef);
     const {
         rewriteMenuProps,
+        rewritePopover,
         isProcessing: rewriteIsProcessing,
-    } = useRewrite(draft, handleDraftChange, textboxRef, focusTextbox, setServerError);
+    } = useRewrite(draft, handleDraftChange, textboxRef, focusTextbox, setServerError, wysiwygRef);
     const hasAIActionsMenu = (aiActionMenuItems?.length ?? 0) > 0 || (aiRewriteEnabled && Boolean(rewriteMenuProps));
-    const isDisabled = Boolean(readOnlyChannel || (!enableSharedChannelsDMs && isDMOrGMRemote) || rewriteIsProcessing);
+    const composerLocked = Boolean(readOnlyChannel || (!enableSharedChannelsDMs && isDMOrGMRemote));
+    const isDisabled = composerLocked || rewriteIsProcessing;
+
+    // One + on the left of this composer, agent chat and channels. It opens
+    // attach, emoji, attributes, and formatting. The file button stays hidden
+    // because attach lives in that menu.
+    //
+    // Keep it mounted while a rewrite runs. isDisabled hides send, but this
+    // button anchors the rewrite popover. Unmounting it removes the working
+    // state and, once the draft lands, leaves that menu at the viewport origin.
+    const showPlusButton = !composerLocked;
+    const showPlus = !isDisabled;
 
     usePendingQuote(draft, handleDraftChange, channelId, rootId, isInEditMode, isDisabled, rewriteIsProcessing, textboxRef, wysiwygRef);
 
-    const [attachmentPreview, fileUploadJSX] = useUploadFiles(
+    let dropOverlayId = DropOverlayIdCreatePost;
+    if (agentMode) {
+        dropOverlayId = `agentComposerFileDropOverlay_${location}_${rootId || 'new'}`;
+    } else if (isInEditMode) {
+        dropOverlayId = DropOverlayIdEditPost;
+    } else if (isRHS) {
+        dropOverlayId = DropOverlayIdCreateComment;
+    }
+
+    const [attachmentPreview, fileUploadJSX, openFileDialog, uploadDisabledByPolicy, runPluginUploadMethod] = useUploadFiles(
         draft,
         rootId,
         channelId,
@@ -449,6 +558,7 @@ const AdvancedTextEditor = ({
         focusTextbox,
         setServerError,
         isInEditMode,
+        agentMode ? dropOverlayId : undefined,
     );
 
     const insertWysiwygText = useCallback((text: string) => {
@@ -457,8 +567,10 @@ const AdvancedTextEditor = ({
 
     const {
         emojiPicker,
+        emojiPickerPortal,
         enableEmojiPicker,
         toggleEmojiPicker,
+        openEmojiPickerFromMenu,
     } = useEditorEmojiPicker(
         textboxId,
         isDisabled,
@@ -468,9 +580,18 @@ const AdvancedTextEditor = ({
     const {
         labels: priorityLabels,
         additionalControl: priorityAdditionalControl,
+        menuPopover: priorityMenuPopover,
         isValidPersistentNotifications,
         onSubmitCheck: prioritySubmitCheck,
-    } = usePriority(draft, handleDraftChange, focusTextbox, showPreview, false);
+    } = usePriority(
+        draft,
+        handleDraftChange,
+        focusTextbox,
+        showPreview,
+        false,
+        showFormattingBar && !isInEditMode ? 'button' : 'item',
+        plusButtonWrapper,
+    );
 
     // The server refuses a burn-on-read post with attributes, every time, so
     // the composer doesn't let the two meet: a staged chip disables
@@ -484,9 +605,13 @@ const AdvancedTextEditor = ({
     const {
         labels: burnOnReadLabels,
         additionalControl: burnOnReadAdditionalControl,
-        isBurnOnReadSendable: burnOnReadSendable,
+        canSetBurnOnRead,
         hasBurnOnReadSet,
-    } = useBurnOnRead(draft, handleDraftChange, focusTextbox, showPreview, false, burnOnReadBlockedReason);
+        handleBurnOnReadApply,
+        isBurnOnReadSendable: burnOnReadSendable,
+    } = useBurnOnRead(draft, handleDraftChange, focusTextbox, showPreview, false, burnOnReadBlockedReason, hasSeenComposerPlusTour);
+    const visiblePriorityLabels = hidePriority ? undefined : priorityLabels;
+    const visibleBurnOnReadLabels = hideBurnOnRead ? undefined : burnOnReadLabels;
     const addAttributesBlockedReason = hasBurnOnReadSet ? formatMessage({
         id: 'post_attributes.composer.cannot_add_burn_on_read',
         defaultMessage: 'Burn-on-read messages can’t have attributes',
@@ -690,26 +815,29 @@ const AdvancedTextEditor = ({
         });
     }, [handleDraftChange]);
 
-    const handleWidthChange = useCallback((width: number) => {
-        const input = textboxRef.current?.getInputBox();
-        if (!editorBodyRef.current || !editorActionsRef.current || !input) {
+    const message = draft?.message ?? '';
+
+    const handleWidthChange = useCallback(() => {
+        const body = editorBodyRef.current;
+        const actions = editorActionsRef.current;
+        if (!body || !actions) {
             return;
         }
-
-        const maxWidth = editorBodyRef.current.offsetWidth - editorActionsRef.current.offsetWidth;
 
         if (!hasDraftMessage) {
-            // if we do not have a message we can just render the default state
             setIsMessageLong(false);
             return;
         }
 
-        if (width >= maxWidth) {
-            setIsMessageLong(true);
-        } else {
-            setIsMessageLong(false);
-        }
-    }, [hasDraftMessage]);
+        const fontSource = body.querySelector('textarea, .ProseMirror') ?? body;
+        const longest = measureLongestLine(message, fontSource);
+        const roomBesideButtons = body.offsetWidth - actions.offsetWidth - (showPlus ? PLUS_ROW_CLEARANCE : 0);
+        setIsMessageLong(messageUsesFullWidth(longest, message.split('\n').length, roomBesideButtons));
+    }, [hasDraftMessage, message, showPlus]);
+
+    useEffect(() => {
+        handleWidthChange();
+    }, [handleWidthChange]);
 
     const prefillMessage = useCallback((message: string) => {
         handleDraftChange({
@@ -721,13 +849,6 @@ const AdvancedTextEditor = ({
         inputBox?.click();
         focusTextbox(true);
     }, [handleDraftChange, focusTextbox, draft, textboxRef]);
-
-    // Handle width change when there is no message.
-    useEffect(() => {
-        if (!hasDraftMessage) {
-            handleWidthChange(0);
-        }
-    }, [hasDraftMessage, handleWidthChange]);
 
     // Clear timeout on unmount
     useEffect(() => {
@@ -749,10 +870,13 @@ const AdvancedTextEditor = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedPostFocussedAt]);
 
-    // Remove show preview when we switch channels or posts
+    // Drop preview, errors, and a shortcut-opened link popover when the composer
+    // moves to another channel or thread. The popover holds a URL that must not
+    // be saved into the new draft.
     useEffect(() => {
         setShowPreview(false);
         setServerError(null);
+        setAgentLinkPopoverOpen(false);
     }, [channelId, rootId]);
 
     // Attribute values are composer state, not part of the draft, so
@@ -803,9 +927,12 @@ const AdvancedTextEditor = ({
             handleSubmit={handleSubmitPostAndScheduledMessage}
             channelId={channelId}
             repeatDisabledReason={getDraftRepeatDisabledReason(draft)}
+            hideSchedule={agentMode}
+            round={agentMode}
             schedulingBlockedReason={schedulingBlockedReason}
         />
     );
+    const sendControl = agentMode && renderSendButton && sendButton ? renderSendButton(sendButton) : sendButton;
 
     const showFormatJSX = (disableSendButton || wysiwygEnabled) ? null : (
         <ShowFormat
@@ -880,30 +1007,49 @@ const AdvancedTextEditor = ({
     });
 
     const ariaLabel = loginSuccessfulLabel ? `${loginSuccessfulLabel} ${ariaLabelMessageInput}` : ariaLabelMessageInput;
+    const agentLinkEditor = agentLinkPopoverOpen ? wysiwygRef.current?.getEditor() ?? null : null;
 
-    const additionalControls = useMemo(() => [
-        !isInEditMode && priorityAdditionalControl,
-        !isInEditMode && burnOnReadAdditionalControl,
-        ...(pluginItems || []),
-    ].filter(Boolean), [pluginItems, priorityAdditionalControl, isInEditMode, burnOnReadAdditionalControl]);
+    // Emoji, message priority, burn-on-read, and AI actions sit in the
+    // formatting bar while it is open, and fall back to the + menu while it is
+    // hidden. Burn-on-read stays beside message priority.
+    const controlsInToolbar = showFormattingBar;
+    const additionalControls = useMemo(() => {
+        const controls = (pluginItems || []).filter(Boolean);
+        if (!controlsInToolbar) {
+            return controls;
+        }
 
-    const aiActionsMenu = useMemo(() => {
+        return [
+            ...controls,
+            emojiPicker ? <Fragment key='composer-emoji'>{emojiPicker}</Fragment> : null,
+            isInEditMode || hidePriority ? null : priorityAdditionalControl,
+            isInEditMode || hideBurnOnRead ? null : burnOnReadAdditionalControl,
+        ].filter(Boolean);
+    }, [burnOnReadAdditionalControl, controlsInToolbar, emojiPicker, hideBurnOnRead, hidePriority, isInEditMode, pluginItems, priorityAdditionalControl]);
+
+    const aiActionsProps = useMemo(() => {
         if (!hasAIActionsMenu) {
             return null;
         }
 
-        return (
-            <AIActionsMenu
-                draft={draft}
-                getSelectedText={getSelectedText}
-                updateText={updateText}
-                channelId={channelId}
-                isRHS={location === Locations.RHS_COMMENT}
-                rewriteMenuProps={rewriteMenuProps}
-                aiRewriteEnabled={aiRewriteEnabled}
-            />
-        );
-    }, [draft, getSelectedText, updateText, channelId, location, rewriteMenuProps, aiRewriteEnabled, hasAIActionsMenu]);
+        return {
+            draft,
+            getSelectedText,
+            updateText,
+            channelId,
+            isRHS: location === Locations.RHS_COMMENT,
+            rewriteMenuProps,
+            aiRewriteEnabled,
+        };
+    }, [aiRewriteEnabled, channelId, draft, getSelectedText, hasAIActionsMenu, location, rewriteMenuProps, updateText]);
+
+    const aiActionsMenu = useMemo(() => {
+        if (!controlsInToolbar || !aiActionsProps) {
+            return null;
+        }
+
+        return <AIActionsMenu {...aiActionsProps}/>;
+    }, [aiActionsProps, controlsInToolbar]);
 
     const formattingBar = (
         <AutoHeightSwitcher
@@ -928,24 +1074,139 @@ const AdvancedTextEditor = ({
         const overlayType = isRHS ? 'right' : 'center';
         const direction = 'horizontal';
 
-        return isInEditMode ? (
+        return (
             <FileUploadOverlay
                 overlayType={overlayType}
-                isInEditMode={true}
-                id={DropOverlayIdEditPost}
+                isInEditMode={isInEditMode}
+                id={dropOverlayId}
                 direction={direction}
-            />
-        ) : (
-            <FileUploadOverlay
-                overlayType={overlayType}
-                isInEditMode={false}
-                id={isRHS ? DropOverlayIdCreateComment : DropOverlayIdCreatePost}
-                direction={direction}
+                pill={agentMode}
             />
         );
-    }, [isInEditMode, isRHS]);
+    }, [agentMode, dropOverlayId, isInEditMode, isRHS]);
 
-    const showFormattingSpacer = isMessageLong || showPreview || attachmentPreview || isRHS || isThreadView;
+    // A hidden formatting bar starts as one line: the + and send overlay the
+    // text. Wrapped text, a preview, or attachments take the row under it.
+    // Opening the bar uses the same in-flow height animation in the center,
+    // the thread, and the agents RHS. A spacer here would pop that row in.
+    const oneLine = !showFormattingBar && !isMessageLong && !showPreview && !attachmentPreview;
+    const showFormattingSpacer = !agentMode && (isMessageLong || showPreview || attachmentPreview);
+
+    const messageEditor = wysiwygEnabled ? (
+        <WysiwygEditor
+            ref={wysiwygRef}
+            value={messageValue}
+            onChange={handleWysiwygChange}
+            onSubmit={handleSubmitWrapper}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            placeholder={createMessage}
+            channelId={channelId}
+            rootId={rootId}
+            id={textboxId}
+            disabled={isDisabled && !rewriteIsProcessing}
+            useCtrlSend={ctrlSend}
+            sendCodeBlockOnCtrlEnter={codeBlockOnCtrlEnter}
+            onKeyDown={handleKeyDown as unknown as (e: React.KeyboardEvent<HTMLDivElement>) => void}
+        />
+    ) : (
+        <Textbox
+            hasLabels={isInEditMode ? false : Boolean(visiblePriorityLabels || visibleBurnOnReadLabels)}
+            suggestionList={location === Locations.RHS_COMMENT ? RhsSuggestionList : SuggestionList}
+            onChange={handleChange}
+            onKeyPress={postMsgKeyPress}
+            onKeyDown={handleKeyDown}
+            onCompositionUpdate={emitTypingEvent}
+            onHeightChange={handleHeightChange}
+            handlePostError={handlePostError}
+            value={messageValue}
+            onBlur={handleBlur}
+            onFocus={handleFocus}
+            emojiEnabled={enableEmojiPicker}
+            createMessage={createMessage}
+            channelId={channelId}
+            id={textboxId}
+            ref={textboxRef!}
+            disabled={isDisabled && !rewriteIsProcessing}
+            characterLimit={maxPostSize}
+            preview={showPreview}
+            badConnection={badConnection}
+            useChannelMentions={useChannelMentions}
+            rootId={rootId}
+            onWidthChange={handleWidthChange}
+        />
+    );
+
+    const fileInput = showPlus && (
+        <div className='AdvancedTextEditor__agent-file-input'>
+            {fileUploadJSX}
+        </div>
+    );
+
+    // The field picker is opened from the + menu's Add attributes row. Its trigger
+    // sits over the + button, invisible, so the picker's menu opens from there.
+    const showAttributes = postAttributesEnabled && !isInEditMode && !hideAttributes && composerAttributes.addable.length > 0;
+    const showComposerPlusTour = showPlus && location === Locations.CENTER && !isInEditMode && !showSendTutorialTip && !hasSeenComposerPlusTour;
+    const plusButton = showPlusButton && (
+        <div
+            ref={setPlusButtonWrapper}
+            className='AdvancedTextEditor__plus'
+            data-testid='composer-plus'
+        >
+            {showComposerPlusTour && (
+                <ComposerPlusTourTip
+                    formattingBarOpen={showFormattingBar}
+                    scope={plusButtonWrapper}
+                />
+            )}
+            <AgentComposerMenu
+                canAttach={canUploadFiles}
+                attachDisabled={uploadDisabledByPolicy}
+                onAttach={openFileDialog}
+                pluginUploadMethods={pluginUploadMethods}
+                onPluginUploadMethod={runPluginUploadMethod}
+                enableEmojiPicker={enableEmojiPicker && !showFormattingBar}
+                emojiDisabled={showPreview}
+                onEmoji={openEmojiPickerFromMenu}
+                formattingOpen={showFormattingBar}
+                formattingDisabled={showPreview}
+                onToggleFormatting={toggleAdvanceTextEditor}
+                priorityItem={showFormattingBar || isInEditMode || hidePriority ? null : priorityAdditionalControl}
+                burnOnRead={!showFormattingBar && !hideBurnOnRead && !isInEditMode && canSetBurnOnRead ? {
+                    on: hasBurnOnReadSet,
+                    disabled: showPreview,
+                    blockedReason: burnOnReadBlockedReason,
+                    onToggle: () => handleBurnOnReadApply(!hasBurnOnReadSet),
+                } : null}
+                attributes={showAttributes ? {
+                    blockedReason: addAttributesBlockedReason,
+                    onOpen: () => openMenu(attributesPickerId),
+                } : null}
+                aiActions={controlsInToolbar ? null : aiActionsProps}
+                onOpen={showComposerPlusTour ? dismissComposerPlusTour : undefined}
+            />
+            {showAttributes && (
+                <PostAttributesButton
+                    id={attributesPickerId}
+                    hidden={true}
+                    fields={composerAttributes.addable}
+                    onSelect={stagedAttributes.add}
+                    disabledReason={addAttributesBlockedReason}
+                />
+            )}
+            {priorityMenuPopover}
+            {rewritePopover}
+        </div>
+    );
+    const sendActions = showPlus && (
+        <TexteditorActions
+            ref={editorActionsRef}
+            className={agentMode ? 'AdvancedTextEditor__send' : undefined}
+            placement='bottom'
+        >
+            {sendControl}
+        </TexteditorActions>
+    );
 
     const containsAtMentionsInMessage = allAtMentions(draft?.message)?.length > 0;
 
@@ -965,6 +1226,7 @@ const AdvancedTextEditor = ({
                     location={location}
                     postId={rootId}
                     hideRemoteUserHour={showOooWarning}
+                    hideScheduledPosts={agentMode}
                 />
             )}
             {postAttributesEnabled && !isInEditMode && composerAttributes.chips.length > 0 && (
@@ -982,6 +1244,13 @@ const AdvancedTextEditor = ({
             <div
                 className={classNames('AdvancedTextEditor', {
                     'AdvancedTextEditor__attachment-disabled': !canUploadFiles,
+                    'AdvancedTextEditor--agent': agentMode,
+
+                    // A reply composer is docked at the bottom of an established chat, and runs edge to
+                    // edge on a phone. A new chat's composer starts a post and keeps the card look.
+                    'AdvancedTextEditor--reply': agentMode && Boolean(rootId),
+                    'AdvancedTextEditor--plus': showPlusButton,
+                    'AdvancedTextEditor--plus-overlay': showPlusButton && oneLine,
                     scroll: renderScrollbar,
                     'formatting-bar': showFormattingBar,
                 })}
@@ -1011,96 +1280,51 @@ const AdvancedTextEditor = ({
                         tabIndex={-1}
                         className='AdvancedTextEditor__cell a11y__region'
                     >
-                        {!isInEditMode && (priorityLabels || burnOnReadLabels) && (
+                        {!isInEditMode && (visiblePriorityLabels || visibleBurnOnReadLabels) && (
                             <div className='AdvancedTextEditor__labels'>
                                 <UnifiedLabelsWrapper
-                                    priorityLabels={priorityLabels}
-                                    burnOnReadLabels={burnOnReadLabels}
+                                    priorityLabels={visiblePriorityLabels}
+                                    burnOnReadLabels={visibleBurnOnReadLabels}
                                     onRemoveAll={handleRemoveAllLabels}
                                     canRemove={!showPreview}
                                 />
                             </div>
                         )}
-                        {wysiwygEnabled ? (
-                            <WysiwygEditor
-                                ref={wysiwygRef}
-                                value={messageValue}
-                                onChange={handleWysiwygChange}
-                                onSubmit={handleSubmitWrapper}
-                                onFocus={handleFocus}
-                                onBlur={handleBlur}
-                                placeholder={createMessage}
-                                channelId={channelId}
-                                rootId={rootId}
-                                id={textboxId}
-                                disabled={isDisabled && !rewriteIsProcessing}
-                                useCtrlSend={ctrlSend}
-                                sendCodeBlockOnCtrlEnter={codeBlockOnCtrlEnter}
-                                onKeyDown={handleKeyDown as unknown as (e: React.KeyboardEvent<HTMLDivElement>) => void}
-                            />
-                        ) : (
-                            <Textbox
-                                hasLabels={isInEditMode ? false : Boolean(priorityLabels || burnOnReadLabels)}
-                                suggestionList={location === Locations.RHS_COMMENT ? RhsSuggestionList : SuggestionList}
-                                onChange={handleChange}
-                                onKeyPress={postMsgKeyPress}
-                                onKeyDown={handleKeyDown}
-                                onCompositionUpdate={emitTypingEvent}
-                                onHeightChange={handleHeightChange}
-                                handlePostError={handlePostError}
-                                value={messageValue}
-                                onBlur={handleBlur}
-                                onFocus={handleFocus}
-                                emojiEnabled={enableEmojiPicker}
-                                createMessage={createMessage}
-                                channelId={channelId}
-                                id={textboxId}
-                                ref={textboxRef!}
-                                disabled={isDisabled && !rewriteIsProcessing}
-                                characterLimit={maxPostSize}
-                                preview={showPreview}
-                                badConnection={badConnection}
-                                useChannelMentions={useChannelMentions}
-                                rootId={rootId}
-                                onWidthChange={handleWidthChange}
-                            />
-                        )}
+                        <div className='AdvancedTextEditor__message'>
+                            {messageEditor}
+                            {rewriteIsProcessing && (
+                                <div className='rewrite-overlay'/>
+                            )}
+                        </div>
                         {attachmentPreview}
-                        {!isDisabled && (showFormattingBar || showPreview) && (
-                            <TexteditorActions
-                                placement='top'
-                                isScrollbarRendered={renderScrollbar}
-                            >
-                                {showFormatJSX}
-                            </TexteditorActions>
-                        )}
-                        {showFormattingSpacer ? (
-                            <FormattingBarSpacer>
+                        {agentMode ? (
+                            <div className='AdvancedTextEditor__agent-controls'>
+                                {fileInput}
+                                {plusButton}
                                 {formattingBar}
-                            </FormattingBarSpacer>
-                        ) : formattingBar}
-                        {!isDisabled && (
-                            <TexteditorActions
-                                ref={editorActionsRef}
-                                placement='bottom'
-                            >
-                                {postAttributesEnabled && !isInEditMode && (
-                                    <PostAttributesButton
-                                        fields={composerAttributes.addable}
-                                        onSelect={stagedAttributes.add}
-                                        disabledReason={addAttributesBlockedReason}
-                                    />
+                                {showPlus && !showFormattingBar && emojiPickerPortal}
+                                {sendActions}
+                            </div>
+                        ) : (
+                            <>
+                                {!isDisabled && (showFormattingBar || showPreview) && (
+                                    <TexteditorActions
+                                        placement='top'
+                                        isScrollbarRendered={renderScrollbar}
+                                    >
+                                        {showFormatJSX}
+                                    </TexteditorActions>
                                 )}
-                                <ToggleFormattingBar
-                                    onClick={toggleAdvanceTextEditor}
-                                    active={showFormattingBar}
-                                    disabled={showPreview}
-                                />
-                                <Separator/>
-                                {fileUploadJSX}
-                                {emojiPicker}
-                                {sendButton}
-                            </TexteditorActions>
+                                {showFormattingSpacer ? (
+                                    <FormattingBarSpacer $compact={!showFormattingBar}>
+                                        {formattingBar}
+                                    </FormattingBarSpacer>
+                                ) : formattingBar}
+                                {fileInput}
+                                {plusButton}
+                                {showPlus && !showFormattingBar && emojiPickerPortal}
+                                {sendActions}
+                            </>
                         )}
                     </div>
                     {showSendTutorialTip && (
@@ -1136,6 +1360,12 @@ const AdvancedTextEditor = ({
                 aria-live='assertive'
                 className='sr-only'
             />
+            {agentLinkEditor && !agentLinkEditor.isDestroyed && (
+                <LinkPopover
+                    editor={agentLinkEditor}
+                    onClose={() => setAgentLinkPopoverOpen(false)}
+                />
+            )}
         </form>
     );
 };

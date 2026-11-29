@@ -1,7 +1,9 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React from 'react';
+import MuiMenuList from '@mui/material/MenuList';
+import type {PopoverActions} from '@mui/material/Popover';
+import React, {useMemo} from 'react';
 import type {MessageDescriptor} from 'react-intl';
 import {defineMessage, FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
@@ -24,6 +26,8 @@ import {getDefaultAgent} from 'mattermost-redux/selectors/entities/agents';
 
 import AgentDropdown from 'components/common/agents/agent_dropdown';
 import * as Menu from 'components/menu';
+import CompassAnchoredPopover from 'components/menu/compass_anchored_popover';
+import {useCompassMenuPresence} from 'components/menu/compass_menu_motion';
 import LoadingSpinner from 'components/widgets/loading/loading_spinner';
 
 import {RewriteAction} from './rewrite_action';
@@ -32,6 +36,24 @@ import RewritePromptInput from './rewrite_prompt_input';
 import './use_rewrite.scss';
 
 const RewriteMenuTrigger = Menu.createMenuIconButtonTrigger({size: 'small'});
+
+function RewriteProcessingStatus({draftMessage}: {draftMessage: string}) {
+    if (!draftMessage.trim()) {
+        return (
+            <FormattedMessage
+                id='texteditor.rewrite.drafting'
+                defaultMessage='Drafting'
+            />
+        );
+    }
+
+    return (
+        <FormattedMessage
+            id='texteditor.rewrite.rewriting'
+            defaultMessage='Rewriting'
+        />
+    );
+}
 
 export interface MenuItemConfig {
     action: RewriteAction;
@@ -90,6 +112,8 @@ export interface RewriteMenuProps {
     onUndoMessage: () => void;
     onRegenerateMessage: () => void;
     customPromptRef: React.RefObject<HTMLInputElement | null>;
+
+    openMenu: (anchor: HTMLElement | null) => void;
 }
 
 export default function RewriteMenu({
@@ -154,15 +178,13 @@ export default function RewriteMenu({
                             defaultBotId={defaultAgent?.id}
                             disabled={isProcessing}
                             showLabel={true}
+                            compass={true}
                         />
                     )}
                     {isProcessing &&
                         <div className='rewrite-menu-header-processing'>
                             <LoadingSpinner/>
-                            <FormattedMessage
-                                id='texteditor.rewrite.rewriting'
-                                defaultMessage='Rewriting'
-                            />
+                            <RewriteProcessingStatus draftMessage={draftMessage}/>
                             <Button
                                 emphasis='tertiary'
                                 size='x-small'
@@ -213,6 +235,7 @@ export default function RewriteMenu({
                 className: 'rewrite-menu',
                 onToggle: setIsMenuOpen,
                 isMenuOpen,
+                compass: true,
             }}
             menuFooter={!isProcessing && originalMessage && lastAction &&
                 <div className='rewrite-menu-footer'>
@@ -362,15 +385,13 @@ export function RewriteSubMenuHeader({
                     defaultBotId={defaultAgent?.id}
                     disabled={isProcessing}
                     showLabel={true}
+                    compass={true}
                 />
             )}
             {isProcessing &&
                 <div className='rewrite-menu-header-processing'>
                     <LoadingSpinner/>
-                    <FormattedMessage
-                        id='texteditor.rewrite.rewriting'
-                        defaultMessage='Rewriting'
-                    />
+                    <RewriteProcessingStatus draftMessage={draftMessage}/>
                     <Button
                         emphasis='tertiary'
                         size='x-small'
@@ -445,5 +466,92 @@ export function RewriteSubMenuFooter({
                 />
             </Button>
         </div>
+    );
+}
+
+// The rewrite row closes its parent menu and this opens in that menu's place.
+export function RewriteMenuPopover({
+    anchor,
+    onClose,
+    isProcessing,
+    isMenuOpen,
+    draftMessage,
+    prompt,
+    setPrompt,
+    selectedAgentId,
+    setSelectedAgentId,
+    agents,
+    originalMessage,
+    lastAction,
+    onMenuAction,
+    onCustomPromptKeyDown,
+    onCancelProcessing,
+    onUndoMessage,
+    onRegenerateMessage,
+    customPromptRef,
+    popoverActionsRef,
+}: RewriteMenuProps & {
+    anchor: HTMLElement | null;
+    onClose: () => void;
+    popoverActionsRef?: React.Ref<PopoverActions>;
+}) {
+    const {formatMessage} = useIntl();
+    const {present, onExited} = useCompassMenuPresence(isMenuOpen);
+    const compassMenu = useMemo(() => ({
+        isOpen: isMenuOpen,
+        compass: true,
+        addOnClosedListener: () => {},
+        handleClosed: () => {},
+    }), [isMenuOpen]);
+
+    if (!present || !anchor) {
+        return null;
+    }
+
+    return (
+        <CompassAnchoredPopover
+            anchor={anchor}
+            open={isMenuOpen}
+            onClose={onClose}
+            onExited={onExited}
+            menuContext={compassMenu}
+            popoverActions={popoverActionsRef}
+        >
+            <RewriteSubMenuHeader
+                isProcessing={isProcessing}
+                draftMessage={draftMessage}
+                originalMessage={originalMessage}
+                prompt={prompt}
+                setPrompt={setPrompt}
+                selectedAgentId={selectedAgentId}
+                setSelectedAgentId={setSelectedAgentId}
+                agents={agents}
+                onCustomPromptKeyDown={onCustomPromptKeyDown}
+                onCancelProcessing={onCancelProcessing}
+                customPromptRef={customPromptRef}
+            />
+            <MuiMenuList
+                className='menu_menuStyled__list--compass'
+                component='div'
+                sx={{py: 0}}
+                aria-label={formatMessage({
+                    id: 'texteditor.rewrite.menu',
+                    defaultMessage: 'Rewrite Options',
+                })}
+            >
+                <RewriteSubmenu
+                    isProcessing={isProcessing}
+                    draftMessage={draftMessage}
+                    onMenuAction={onMenuAction}
+                />
+            </MuiMenuList>
+            <RewriteSubMenuFooter
+                isProcessing={isProcessing}
+                originalMessage={originalMessage}
+                lastAction={lastAction}
+                onUndoMessage={onUndoMessage}
+                onRegenerateMessage={onRegenerateMessage}
+            />
+        </CompassAnchoredPopover>
     );
 }

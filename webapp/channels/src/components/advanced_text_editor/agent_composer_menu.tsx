@@ -1,0 +1,313 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import React, {memo, useCallback, useState, type ReactElement, type ReactNode} from 'react';
+import {FormattedMessage, useIntl} from 'react-intl';
+
+import {CheckIcon, EmoticonHappyOutlineIcon, FireIcon, FormatLetterCaseIcon, PaperclipIcon, PlusIcon} from '@mattermost/compass-icons/components';
+import {Icon} from '@mattermost/compass-ui/components/icon';
+
+import * as Menu from 'components/menu';
+import type {FirstMenuItemProps} from 'components/menu';
+
+import type {FileUploadMethodAction} from 'types/store/plugins';
+
+import AIActionsMenu from './ai_actions_menu';
+import {COMPOSER_PLUS_MENU_ID, ComposerSubmenuHoverProvider, useComposerSubmenuHover} from './composer_submenu_hover';
+import useClosePlusMenu from './use_close_plus_menu';
+
+const AgentComposerMenuTrigger = Menu.createMenuIconButtonTrigger({
+    size: 'small',
+    className: 'agent-composer-menu-button',
+});
+
+type Props = {
+    canAttach: boolean;
+    attachDisabled: boolean;
+    onAttach: () => void;
+
+    // Upload sources plugins register. They sit under Attach files and are
+    // shown only while attaching is allowed.
+    pluginUploadMethods?: FileUploadMethodAction[];
+    onPluginUploadMethod?: (action: FileUploadMethodAction['action']) => void;
+    enableEmojiPicker: boolean;
+    emojiDisabled: boolean;
+    onEmoji: () => void;
+    formattingOpen: boolean;
+    formattingDisabled: boolean;
+    onToggleFormatting: () => void;
+    priorityItem?: ReactNode;
+    burnOnRead?: {
+        on: boolean;
+        disabled: boolean;
+
+        // Why it can't be turned on right now. Shown under the label.
+        blockedReason?: string;
+        onToggle: () => void;
+    } | null;
+
+    // Opens the field picker from this + button. Omitted when there is nothing to add.
+    attributes?: {
+
+        // Why nothing can be added right now. Shown under the label; the row is disabled.
+        blockedReason?: string;
+        onOpen: () => void;
+    } | null;
+    aiActions?: Omit<React.ComponentProps<typeof AIActionsMenu>, 'embedded' | 'parentOpen'> | null;
+
+    // Fires when the menu opens. The plus tour uses this to mark itself seen.
+    onOpen?: () => void;
+};
+
+const attachLabel = (
+    <FormattedMessage
+        id='textbox.agent_menu.attach'
+        defaultMessage='Attach files'
+        description='Menu item in the agent composer that opens the file picker. Noun phrase.'
+    />
+);
+
+const emojiLabel = (
+    <FormattedMessage
+        id='textbox.agent_menu.emoji'
+        defaultMessage='Emoji'
+        description='Menu item in the agent composer that opens the emoji picker.'
+    />
+);
+
+const burnOnReadLabel = (
+    <FormattedMessage
+        id='burn_on_read.button.tooltip.title'
+        defaultMessage='Burn-on-read'
+    />
+);
+
+const attributesLabel = (
+    <FormattedMessage
+        id='post_attributes.composer.add'
+        defaultMessage='Add attributes'
+        description='Tooltip and accessible label of the button in the message composer formatting bar that opens a menu of attributes to add to the message being written. Plural noun after a verb.'
+    />
+);
+
+// compass-icons has no tag glyph. This is the same 24px outline the other
+// items use, so Add attributes lines up with Attach, Emoji, and formatting.
+const TagOutlineIcon = ({size, color}: {size?: number | string; color?: string}) => (
+    <svg
+        xmlns='http://www.w3.org/2000/svg'
+        width={size || '1em'}
+        height={size || '1em'}
+        fill={color || 'currentColor'}
+        viewBox='0 0 24 24'
+        aria-hidden={true}
+    >
+        <path d='M21.41 11.58L12.41 2.58A2 2 0 0 0 11 2H4A2 2 0 0 0 2 4V11A2 2 0 0 0 2.59 12.42L11.59 21.42A2 2 0 0 0 13 22A2 2 0 0 0 14.41 21.41L21.41 14.41A2 2 0 0 0 22 13A2 2 0 0 0 21.41 11.58M13 20L4 11V4H11L20 13M6.5 5A1.5 1.5 0 1 1 5 6.5A1.5 1.5 0 0 1 6.5 5Z'/>
+    </svg>
+);
+
+// A label with the reason it can't be used right now under it.
+const withReason = (label: ReactElement<any>, reason?: string): ReactElement<any> => (reason ? (
+    <>
+        {label}
+        <span>{reason}</span>
+    </>
+) : label);
+
+const showFormattingLabel = (
+    <FormattedMessage
+        id='textbox.agent_menu.show_formatting'
+        defaultMessage='Show formatting'
+        description='Menu item in the composer + menu that opens the formatting bar.'
+    />
+);
+
+const hideFormattingLabel = (
+    <FormattedMessage
+        id='textbox.agent_menu.hide_formatting'
+        defaultMessage='Hide formatting'
+        description='Menu item in the composer + menu that closes the formatting bar.'
+    />
+);
+
+type PlusMenuRowProps = FirstMenuItemProps & {
+    labels: ReactElement<any>;
+    icon: ReactNode;
+    disabled?: boolean;
+
+    // `now` runs in the click. A file dialog needs this: other rows run after the close
+    // animation, and Safari rejects a file dialog that is no longer part of the original
+    // gesture. The menu still closes. `afterClose` waits for the menu to close first, so
+    // what it opens, such as the emoji picker or a field picker, is not opened under a
+    // backdrop that is about to leave, and can re-read the + button the close may replace.
+    when: 'now' | 'afterClose';
+    onSelect: () => void;
+};
+
+/**
+ * A row of the + menu that does something and closes the menu.
+ */
+const PlusMenuRow = ({labels, icon, disabled, when, onSelect, ...otherProps}: PlusMenuRowProps) => {
+    const closePlusMenu = useClosePlusMenu();
+
+    const handleClick = () => {
+        if (when === 'now') {
+            onSelect();
+            closePlusMenu();
+        } else {
+            closePlusMenu(onSelect);
+        }
+    };
+
+    return (
+        <Menu.Item
+            {...otherProps}
+            labels={labels}
+            leadingElement={icon}
+            onClick={handleClick}
+            disabled={disabled}
+            disableCloseOnSelect={true}
+        />
+    );
+};
+
+/**
+ * The one + on the host composer. It sits on the left. Attach, attributes,
+ * and formatting are items in this menu. Emoji, message priority,
+ * burn-on-read, skills, and rewrite are here only while the formatting bar is
+ * hidden.
+ */
+const AgentComposerMenu = (props: Props) => {
+    return (
+        <ComposerSubmenuHoverProvider>
+            <AgentComposerMenuContents {...props}/>
+        </ComposerSubmenuHoverProvider>
+    );
+};
+
+const AgentComposerMenuContents = ({
+    canAttach,
+    attachDisabled,
+    onAttach,
+    pluginUploadMethods,
+    onPluginUploadMethod,
+    enableEmojiPicker,
+    emojiDisabled,
+    onEmoji,
+    formattingOpen,
+    formattingDisabled,
+    onToggleFormatting,
+    priorityItem,
+    burnOnRead,
+    attributes,
+    aiActions,
+    onOpen,
+}: Props) => {
+    const {formatMessage} = useIntl();
+    const {claimRow} = useComposerSubmenuHover();
+    const [menuOpen, setMenuOpen] = useState(false);
+    const label = formatMessage({
+        id: 'textbox.agent_menu',
+        defaultMessage: 'Message options',
+        description: 'Accessible name of the + button on the composer. Opens a menu of attach, attributes, and formatting. Emoji, priority, burn-on-read, skills, and rewrite join this menu while the formatting bar is hidden.',
+    });
+    const claim = useCallback((id: string) => () => {
+        claimRow(id);
+    }, [claimRow]);
+    const handleToggle = useCallback((open: boolean) => {
+        setMenuOpen(open);
+        if (open) {
+            onOpen?.();
+        } else {
+            claimRow(null);
+        }
+    }, [claimRow, onOpen]);
+
+    return (
+        <Menu.Container
+            menuButton={{
+                id: 'agentComposerMenuButton',
+                dataTestId: 'agent-composer-menu-button',
+                as: AgentComposerMenuTrigger,
+                'aria-label': label,
+                children: <Icon glyph={<PlusIcon/>}/>,
+            }}
+            menuButtonTooltip={{text: label}}
+            menu={{
+                id: COMPOSER_PLUS_MENU_ID,
+                'aria-label': label,
+                onToggle: handleToggle,
+                compass: true,
+            }}
+            anchorOrigin={{vertical: 'top', horizontal: 'left'}}
+            transformOrigin={{vertical: 'bottom', horizontal: 'left'}}
+        >
+            {canAttach && (
+                <PlusMenuRow
+                    when='now'
+                    labels={attachLabel}
+                    icon={<PaperclipIcon size={18}/>}
+                    disabled={attachDisabled}
+                    onSelect={onAttach}
+                    onMouseEnter={claim('attach')}
+                />
+            )}
+            {canAttach && !attachDisabled && onPluginUploadMethod && pluginUploadMethods?.map((method) => (
+                <PlusMenuRow
+                    key={`${method.pluginId}_${method.id}_upload`}
+                    when='now'
+                    labels={<span>{method.text}</span>}
+                    icon={method.icon}
+                    onSelect={() => onPluginUploadMethod(method.action)}
+                    onMouseEnter={claim(`plugin-upload-${method.pluginId}-${method.id}`)}
+                />
+            ))}
+            {enableEmojiPicker && (
+                <PlusMenuRow
+                    when='afterClose'
+                    labels={emojiLabel}
+                    icon={<EmoticonHappyOutlineIcon size={18}/>}
+                    disabled={emojiDisabled}
+                    onSelect={onEmoji}
+                    onMouseEnter={claim('emoji')}
+                />
+            )}
+            {attributes && (
+                <PlusMenuRow
+                    when='afterClose'
+                    labels={withReason(attributesLabel, attributes.blockedReason)}
+                    icon={<TagOutlineIcon size={18}/>}
+                    disabled={Boolean(attributes.blockedReason)}
+                    onSelect={attributes.onOpen}
+                    onMouseEnter={claim('attributes')}
+                />
+            )}
+            {priorityItem}
+            {burnOnRead && (
+                <Menu.Item
+                    labels={withReason(burnOnReadLabel, burnOnRead.on ? undefined : burnOnRead.blockedReason)}
+                    leadingElement={<FireIcon size={18}/>}
+                    trailingElements={burnOnRead.on ? <CheckIcon size={18}/> : undefined}
+                    disabled={burnOnRead.disabled || (!burnOnRead.on && Boolean(burnOnRead.blockedReason))}
+                    onClick={burnOnRead.onToggle}
+                    onMouseEnter={claim('burn-on-read')}
+                />
+            )}
+            {aiActions && (
+                <AIActionsMenu
+                    {...aiActions}
+                    embedded={true}
+                    parentOpen={menuOpen}
+                />
+            )}
+            <Menu.Item
+                labels={formattingOpen ? hideFormattingLabel : showFormattingLabel}
+                leadingElement={<FormatLetterCaseIcon size={18}/>}
+                onClick={onToggleFormatting}
+                onMouseEnter={claim('formatting')}
+                disabled={formattingDisabled}
+            />
+        </Menu.Container>
+    );
+};
+
+export default memo(AgentComposerMenu);

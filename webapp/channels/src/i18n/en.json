@@ -131,10 +131,6 @@
     "defaultMessage": "Add users to team",
     "description": "Screen-reader label for the round + button on each user row in the Add Members to Team modal; adds that user to the selection."
   },
-  "accessibility.button.attachment": {
-    "defaultMessage": "attachment",
-    "description": "Accessibility label for the paperclip attachment button in the message input box; noun."
-  },
   "accessibility.button.bold": {
     "defaultMessage": "bold",
     "description": "Accessibility label for the bold formatting button in the message toolbar; lowercase by design."
@@ -146,10 +142,6 @@
   "accessibility.button.code": {
     "defaultMessage": "code",
     "description": "Accessibility label for the code formatting button in the message toolbar; 'code' as in source code; lowercase by design."
-  },
-  "accessibility.button.formatting": {
-    "defaultMessage": "formatting",
-    "description": "Accessibility label for the toolbar button that shows or hides the message formatting toolbar; lowercase by design."
   },
   "accessibility.button.heading": {
     "defaultMessage": "heading",
@@ -24463,10 +24455,6 @@
     "defaultMessage": "Uploads limited to {count, number} files maximum. Please use additional posts for more files.",
     "description": "Error shown when attaching more files than allowed on a single post; {count} is the maximum number of files."
   },
-  "file_upload.menuAriaLabel": {
-    "defaultMessage": "Upload type selector",
-    "description": "Accessibility label for the menu that lets the user choose where to upload files from (computer or plugin-provided sources)."
-  },
   "file_upload.pasted": {
     "defaultMessage": "Image Pasted at ",
     "description": "File name prefix given to unnamed images pasted from the clipboard; a timestamp is appended directly after it, so keep the trailing space."
@@ -24842,10 +24830,6 @@
   "generic_icons.flagged": {
     "defaultMessage": "Saved Icon",
     "description": "Accessibility label for the saved-message (bookmark flag) icon; 'Saved' refers to the saved posts feature."
-  },
-  "generic_icons.format_letter_case": {
-    "defaultMessage": "Format letter Case Icon",
-    "description": "Accessibility label for the letter-case ('Aa') icon on the formatting toolbar toggle button."
   },
   "generic_icons.globe.circleSolid": {
     "defaultMessage": "Globe Circle Solid Icon",
@@ -33451,6 +33435,26 @@
     "defaultMessage": "I Disagree",
     "description": "Button on the custom Terms of Service acceptance screen to decline the terms (logs the user out)."
   },
+  "textbox.agent_menu": {
+    "defaultMessage": "Message options",
+    "description": "Accessible name of the + button on the composer. Opens a menu of attach, attributes, and formatting. Emoji, priority, burn-on-read, skills, and rewrite join this menu while the formatting bar is hidden."
+  },
+  "textbox.agent_menu.attach": {
+    "defaultMessage": "Attach files",
+    "description": "Menu item in the agent composer that opens the file picker. Noun phrase."
+  },
+  "textbox.agent_menu.emoji": {
+    "defaultMessage": "Emoji",
+    "description": "Menu item in the agent composer that opens the emoji picker."
+  },
+  "textbox.agent_menu.hide_formatting": {
+    "defaultMessage": "Hide formatting",
+    "description": "Menu item in the composer + menu that closes the formatting bar."
+  },
+  "textbox.agent_menu.show_formatting": {
+    "defaultMessage": "Show formatting",
+    "description": "Menu item in the composer + menu that opens the formatting bar."
+  },
   "textbox.bold": {
     "defaultMessage": "**bold**",
     "description": "Markdown formatting hint shown under the message box; keep the literal ** characters around the translated word."
@@ -33470,6 +33474,18 @@
   "textbox.italic": {
     "defaultMessage": "*italic*",
     "description": "Markdown formatting hint under the message box; keep the literal * characters around the translated word."
+  },
+  "textbox.plus_tour.description": {
+    "defaultMessage": "Attach files, add an emoji, set a priority, and open formatting from this button. Skills and AI rewrite show up here when they are available.",
+    "description": "Body of the one-time tour tip on the center-channel composer + button when the formatting bar is hidden. Emoji, message priority, and formatting are in that menu."
+  },
+  "textbox.plus_tour.description_formatting_open": {
+    "defaultMessage": "Attach files from this button. Emoji, message priority, and AI actions are in the formatting bar.",
+    "description": "Body of the one-time tour tip on the center-channel composer + button when the formatting bar is open. Emoji, message priority, and AI actions are in that bar, not in the + menu."
+  },
+  "textbox.plus_tour.title": {
+    "defaultMessage": "Message options moved here",
+    "description": "Title of the one-time tour tip on the center-channel composer + button."
   },
   "textbox.preformatted": {
     "defaultMessage": "```preformatted```",
@@ -33506,6 +33522,10 @@
   "texteditor.rewrite.discard": {
     "defaultMessage": "Discard",
     "description": "Button in the AI rewrite UI that discards the AI-generated text and restores the user's original message; verb, compact."
+  },
+  "texteditor.rewrite.drafting": {
+    "defaultMessage": "Drafting",
+    "description": "Status label in the AI rewrite menu while the AI is drafting a new message from an empty composer; shown next to a loading indicator. Use for a brand-new draft, not for rewriting text that is already in the composer."
   },
   "texteditor.rewrite.elaborate": {
     "defaultMessage": "Elaborate",
@@ -33950,6 +33970,10 @@
   "upgradeLink.warn.upgrade_now": {
     "defaultMessage": "Upgrade now",
     "description": "Call-to-action button/link prompting the workspace to upgrade to a paid plan."
+  },
+  "upload_overlay.drop_to_attach": {
+    "defaultMessage": "Drop file to attach",
+    "description": "Pill label on the agent composer while a file is dragged over it."
   },
   "upload_overlay.info": {
     "defaultMessage": "Drop a file to upload it.",
@@ -36450,10 +36474,6 @@
   "wysiwyg.link.save_hint": {
     "defaultMessage": "↵ ENTER to save",
     "description": "Compact hint in the link editing popover telling the user to press Enter to save; the ↵ symbol precedes 'ENTER'."
-  },
-  "yourcomputer": {
-    "defaultMessage": "Your computer",
-    "description": "Menu item in the upload source menu for choosing files from the local device, as opposed to plugin-provided sources."
   },
   "youtube_video.play_button.aria_label": {
     "defaultMessage": "Play video",

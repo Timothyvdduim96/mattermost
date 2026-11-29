@@ -1,19 +1,21 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import MuiMenuList from '@mui/material/MenuList';
-import MuiPopover from '@mui/material/Popover';
-import type {PopoverOrigin} from '@mui/material/Popover';
 import classNames from 'classnames';
-import React, {useCallback, useMemo, useState} from 'react';
+import React, {useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
 import type {JSX, KeyboardEvent, MouseEvent} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
-import {useSelector} from 'react-redux';
+import {useDispatch, useSelector} from 'react-redux';
 
-import {ChevronRightIcon, CreationOutlineIcon, PencilOutlineIcon} from '@mattermost/compass-icons/components';
+import {ChevronRightIcon, CreationOutlineIcon} from '@mattermost/compass-icons/components';
 import {Icon} from '@mattermost/compass-ui/components/icon';
+import {PopoverMenu} from '@mattermost/compass-ui/components/popover-menu';
+
+import {closeModal} from 'actions/views/modals';
 
 import * as Menu from 'components/menu';
+import {compassSurfaceOriginClass, useCompassMenuPresence, useSubmenuSide} from 'components/menu/compass_menu_motion';
+import {MenuContext} from 'components/menu/menu_context';
 
 import PluggableErrorBoundary from 'plugins/pluggable/error_boundary';
 import Constants from 'utils/constants';
@@ -23,8 +25,8 @@ import type {GlobalState} from 'types/store';
 import type {PostDraft} from 'types/store/draft';
 import type {AIActionMenuItemComponent} from 'types/store/plugins';
 
+import {COMPOSER_PLUS_MENU_ID, submenuPointerDestination, useComposerSubmenuHover, useDelayedSubmenuClose} from './composer_submenu_hover';
 import type {RewriteMenuProps} from './rewrite_menu';
-import {RewriteSubmenu, RewriteSubMenuHeader, RewriteSubMenuFooter} from './rewrite_menu';
 
 const AIActionsMenuTrigger = Menu.createMenuIconButtonTrigger({size: 'small'});
 
@@ -36,6 +38,10 @@ interface AIActionsMenuProps {
     isRHS: boolean;
     rewriteMenuProps?: RewriteMenuProps;
     aiRewriteEnabled?: boolean;
+
+    // Render the rows inside the composer + menu instead of a separate button.
+    embedded?: boolean;
+    parentOpen?: boolean;
 }
 
 const AIActionsMenu = ({
@@ -46,8 +52,18 @@ const AIActionsMenu = ({
     isRHS,
     rewriteMenuProps,
     aiRewriteEnabled,
-}: AIActionsMenuProps): JSX.Element => {
+    embedded = false,
+    parentOpen = false,
+}: AIActionsMenuProps): JSX.Element | null => {
     const {formatMessage} = useIntl();
+    const dispatch = useDispatch();
+    const parentMenu = useContext(MenuContext);
+    const submenuMenuContext = useMemo(() => ({
+        ...parentMenu,
+        compass: true,
+    }), [parentMenu]);
+    const {activeRow, claimRow} = useComposerSubmenuHover();
+    const panelRef = useRef<HTMLDivElement>(null);
 
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [activeSubmenu, setActiveSubmenu] = useState<string | null>(null);
@@ -65,23 +81,81 @@ const AIActionsMenu = ({
 
     const hasItems = sortedItems.length > 0 || (aiRewriteEnabled && Boolean(rewriteMenuProps));
 
+    const closeSubmenu = useCallback(() => {
+        setActiveSubmenu(null);
+        setSubmenuAnchorEl(null);
+    }, []);
+    const {cancel: cancelClose, schedule: scheduleClose} = useDelayedSubmenuClose(closeSubmenu);
+
     const handleToggle = useCallback((open: boolean) => {
         setIsMenuOpen(open);
         if (!open) {
-            setActiveSubmenu(null);
-            setSubmenuAnchorEl(null);
+            cancelClose();
+            closeSubmenu();
         }
-        if (rewriteMenuProps) {
-            rewriteMenuProps.setIsMenuOpen(open);
+    }, [cancelClose, closeSubmenu]);
+
+    useEffect(() => {
+        if (!embedded) {
+            return;
         }
-    }, [rewriteMenuProps]);
+        if (!parentOpen || (activeSubmenu && activeRow !== activeSubmenu)) {
+            cancelClose();
+            closeSubmenu();
+        }
+    }, [activeRow, activeSubmenu, cancelClose, closeSubmenu, embedded, parentOpen]);
+
+    const closeUnlessInside = useCallback((next: EventTarget | null, anchor: HTMLElement | null) => {
+        const destination = submenuPointerDestination(next, panelRef.current, anchor);
+        if (destination === 'stay') {
+            cancelClose();
+            return;
+        }
+        if (destination === 'close') {
+            cancelClose();
+            closeSubmenu();
+            return;
+        }
+        scheduleClose();
+    }, [cancelClose, closeSubmenu, scheduleClose]);
 
     const handleItemHover = useCallback((submenuId: string) => {
         return (event: MouseEvent<HTMLLIElement>) => {
+            cancelClose();
+            claimRow(submenuId);
             setActiveSubmenu(submenuId);
             setSubmenuAnchorEl(event.currentTarget);
         };
+    }, [cancelClose, claimRow]);
+
+    const handleItemLeave = useCallback((event: MouseEvent<HTMLLIElement>) => {
+        closeUnlessInside(event.relatedTarget, event.currentTarget);
+    }, [closeUnlessInside]);
+
+    const handlePanelLeave = useCallback((event: MouseEvent<HTMLDivElement>) => {
+        closeUnlessInside(event.relatedTarget, submenuAnchorEl);
+    }, [closeUnlessInside, submenuAnchorEl]);
+
+    // The panel is inside the parent menu. Arrow keys belong to the panel, not
+    // the parent list's item traversal.
+    const stopSubmenuArrows = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+        if (
+            isKeyPressed(event, Constants.KeyCodes.UP) ||
+            isKeyPressed(event, Constants.KeyCodes.DOWN) ||
+            isKeyPressed(event, Constants.KeyCodes.LEFT) ||
+            isKeyPressed(event, Constants.KeyCodes.RIGHT)
+        ) {
+            event.stopPropagation();
+        }
     }, []);
+
+    const handlePlainHover = useCallback((rowId: string) => {
+        return () => {
+            cancelClose();
+            claimRow(rowId);
+            closeSubmenu();
+        };
+    }, [cancelClose, claimRow, closeSubmenu]);
 
     const handleItemKeyDown = useCallback((submenuId: string) => {
         return (event: KeyboardEvent<HTMLLIElement>) => {
@@ -91,11 +165,31 @@ const AIActionsMenu = ({
                 isKeyPressed(event, Constants.KeyCodes.RIGHT)
             ) {
                 event.preventDefault();
+                cancelClose();
+                claimRow(submenuId);
                 setActiveSubmenu(submenuId);
                 setSubmenuAnchorEl(event.currentTarget);
             }
         };
-    }, []);
+    }, [cancelClose, claimRow]);
+
+    const openRewrite = useCallback(() => {
+        if (!rewriteMenuProps) {
+            return;
+        }
+        const anchor = document.querySelector<HTMLElement>('#agentComposerMenuButton[aria-expanded="true"]') ??
+            document.querySelector<HTMLElement>('#ai-actions-button[aria-expanded="true"]') ??
+            document.getElementById('agentComposerMenuButton') ??
+            document.getElementById('ai-actions-button');
+        const open = () => rewriteMenuProps.openMenu(anchor);
+        if (parentMenu.close) {
+            parentMenu.addOnClosedListener(open);
+            parentMenu.close();
+            return;
+        }
+        dispatch(closeModal(embedded ? COMPOSER_PLUS_MENU_ID : 'ai-actions-menu'));
+        open();
+    }, [dispatch, embedded, parentMenu, rewriteMenuProps]);
 
     const handleActionClick = useCallback((action: NonNullable<AIActionMenuItemComponent['action']>) => {
         return () => {
@@ -104,39 +198,122 @@ const AIActionsMenu = ({
         };
     }, [draft, getSelectedText, updateText, channelId, isRHS, handleToggle]);
 
-    const submenuOrigins = useMemo((): {anchorOrigin: PopoverOrigin; transformOrigin: PopoverOrigin} => {
-        const MIN_SUBMENU_WIDTH = 400;
-        if (submenuAnchorEl) {
-            const rightSpace = window.innerWidth - (submenuAnchorEl.getBoundingClientRect()?.right ?? 0);
-            if (rightSpace < MIN_SUBMENU_WIDTH) {
-                return {
-                    anchorOrigin: {vertical: 'bottom', horizontal: 'left'},
-                    transformOrigin: {vertical: 'bottom', horizontal: 'right'},
-                };
-            }
-        }
-        return {
-            anchorOrigin: {vertical: 'bottom', horizontal: 'right'},
-            transformOrigin: {vertical: 'bottom', horizontal: 'left'},
-        };
-    }, [submenuAnchorEl]);
-
-    if (!hasItems) {
-        return <></>;
+    const displayedSubmenuRef = useRef<string | null>(null);
+    if (activeSubmenu) {
+        displayedSubmenuRef.current = activeSubmenu;
     }
 
-    const isRewriteSubmenu = activeSubmenu === '__rewrite__';
-    const activePluginItem = activeSubmenu && !isRewriteSubmenu ? sortedItems.find((item) => item.id === activeSubmenu && item.component) : null;
-    const hasActiveSubmenu = Boolean(activeSubmenu) && (isRewriteSubmenu || Boolean(activePluginItem));
+    const menuIsOpen = embedded ? parentOpen : isMenuOpen;
+    const submenuOpen = Boolean(activeSubmenu) && menuIsOpen;
+    const {present: submenuPresent, onExited: submenuExited} = useCompassMenuPresence(submenuOpen);
+    const submenuSide = useSubmenuSide(submenuOpen, activeSubmenu, submenuAnchorEl);
+    const setAnchorNode = useCallback((node: HTMLDivElement | null) => {
+        panelRef.current = node;
+        submenuSide.anchorRef.current = node;
+    }, [submenuSide.anchorRef]);
 
-    const submenuClassName = classNames(
-        'menu_menuStyled',
-        'AsSubMenu',
-        'ai-actions-submenu',
-        {
-            'ai-actions-submenu-rewrite': isRewriteSubmenu,
-        },
+    if (!hasItems) {
+        return null;
+    }
+
+    const panelSubmenu = activeSubmenu ?? displayedSubmenuRef.current;
+
+    const rows = (
+        <>
+            {sortedItems.map((item) => {
+                if (item.component) {
+                    const PluginComponent = item.component;
+                    const showSubmenu = submenuPresent && panelSubmenu === item.id;
+                    return (
+                        <Menu.Item
+                            key={item.id}
+                            id={`ai-action-${item.id}`}
+                            role='menuitem'
+                            aria-haspopup='menu'
+                            aria-expanded={activeSubmenu === item.id}
+                            leadingElement={item.icon}
+                            labels={<span>{item.text}</span>}
+                            trailingElements={<ChevronRightIcon size={18}/>}
+                            onMouseEnter={handleItemHover(item.id)}
+                            onMouseLeave={handleItemLeave}
+                            onKeyDown={handleItemKeyDown(item.id)}
+                        >
+                            {showSubmenu && (
+                                <div
+                                    className='menu_submenuAnchor'
+                                    data-x={submenuSide.side.x}
+                                    data-y={submenuSide.side.y}
+                                    role='presentation'
+                                    ref={setAnchorNode}
+                                    onMouseEnter={cancelClose}
+                                    onMouseLeave={handlePanelLeave}
+                                    onKeyDown={stopSubmenuArrows}
+                                >
+                                    <MenuContext.Provider value={submenuMenuContext}>
+                                        {/* The surface pads the panel top and bottom. A plugin panel renders flush
+                                            there and must not strip or repeat that padding. */}
+                                        <PopoverMenu
+                                            variant='child'
+                                            open={submenuOpen}
+                                            onExited={submenuExited}
+                                            className={classNames('menu_menuStyled__surface', compassSurfaceOriginClass(submenuSide.transformOrigin))}
+                                        >
+                                            <PluggableErrorBoundary pluginId={item.pluginId}>
+                                                <PluginComponent
+                                                    draft={draft}
+                                                    getSelectedText={getSelectedText}
+                                                    updateText={updateText}
+                                                    channelId={channelId}
+                                                    isRHS={isRHS}
+                                                />
+                                            </PluggableErrorBoundary>
+                                        </PopoverMenu>
+                                    </MenuContext.Provider>
+                                </div>
+                            )}
+                        </Menu.Item>
+                    );
+                }
+                if (item.action) {
+                    return (
+                        <Menu.Item
+                            key={item.id}
+                            id={`ai-action-${item.id}`}
+                            role='menuitem'
+                            leadingElement={item.icon}
+                            labels={<span>{item.text}</span>}
+                            onMouseEnter={handlePlainHover(item.id)}
+                            onClick={handleActionClick(item.action)}
+                        />
+                    );
+                }
+                return null;
+            })}
+            {aiRewriteEnabled && rewriteMenuProps && sortedItems.length > 0 && (
+                <Menu.Separator/>
+            )}
+            {aiRewriteEnabled && rewriteMenuProps && (
+                <Menu.Item
+                    id='ai-action-rewrite'
+                    role='menuitem'
+                    leadingElement={<CreationOutlineIcon size={18}/>}
+                    labels={(
+                        <FormattedMessage
+                            id='texteditor.rewrite'
+                            defaultMessage='Rewrite'
+                        />
+                    )}
+                    disableCloseOnSelect={true}
+                    onMouseEnter={handlePlainHover('rewrite')}
+                    onClick={openRewrite}
+                />
+            )}
+        </>
     );
+
+    if (embedded) {
+        return rows;
+    }
 
     return (
         <>
@@ -166,6 +343,7 @@ const AIActionsMenu = ({
                     className: 'ai-actions-menu',
                     onToggle: handleToggle,
                     isMenuOpen,
+                    compass: true,
                 }}
                 anchorOrigin={{
                     vertical: 'top',
@@ -176,126 +354,8 @@ const AIActionsMenu = ({
                     horizontal: 'left',
                 }}
             >
-                {sortedItems.map((item) => {
-                    if (item.component) {
-                        return (
-                            <Menu.Item
-                                key={item.id}
-                                id={`ai-action-${item.id}`}
-                                role='menuitem'
-                                aria-haspopup='menu'
-                                aria-expanded={activeSubmenu === item.id}
-                                leadingElement={item.icon}
-                                labels={<span>{item.text}</span>}
-                                trailingElements={<ChevronRightIcon size={18}/>}
-                                onMouseEnter={handleItemHover(item.id)}
-                                onKeyDown={handleItemKeyDown(item.id)}
-                            />
-                        );
-                    }
-                    if (item.action) {
-                        return (
-                            <Menu.Item
-                                key={item.id}
-                                id={`ai-action-${item.id}`}
-                                role='menuitem'
-                                leadingElement={item.icon}
-                                labels={<span>{item.text}</span>}
-                                onClick={handleActionClick(item.action)}
-                            />
-                        );
-                    }
-                    return null;
-                })}
-                {aiRewriteEnabled && rewriteMenuProps && sortedItems.length > 0 && (
-                    <Menu.Separator/>
-                )}
-                {aiRewriteEnabled && rewriteMenuProps && (
-                    <Menu.Item
-                        id='ai-action-rewrite'
-                        role='menuitem'
-                        aria-haspopup='menu'
-                        aria-expanded={activeSubmenu === '__rewrite__'}
-                        leadingElement={<PencilOutlineIcon size={18}/>}
-                        labels={(
-                            <FormattedMessage
-                                id='texteditor.rewrite'
-                                defaultMessage='Rewrite'
-                            />
-                        )}
-                        trailingElements={<ChevronRightIcon size={18}/>}
-                        onMouseEnter={handleItemHover('__rewrite__')}
-                        onKeyDown={handleItemKeyDown('__rewrite__')}
-                    />
-                )}
+                {rows}
             </Menu.Container>
-
-            {/* Cascading submenu popover — anchored to the hovered menu item */}
-            {hasActiveSubmenu && isMenuOpen && (
-                <MuiPopover
-                    open={true}
-                    anchorEl={submenuAnchorEl}
-                    anchorOrigin={submenuOrigins.anchorOrigin}
-                    transformOrigin={submenuOrigins.transformOrigin}
-                    className={submenuClassName}
-                    disableAutoFocus={true}
-                    disableEnforceFocus={true}
-                    disableRestoreFocus={true}
-                    hideBackdrop={true}
-                >
-                    {/* pointer-events wrapper: AsSubMenu disables pointer-events on the popover root,
-                        so we re-enable on the content div to make everything inside clickable */}
-                    <div style={{pointerEvents: 'auto'}}>
-                        {isRewriteSubmenu && rewriteMenuProps && (
-                            <>
-                                <RewriteSubMenuHeader
-                                    isProcessing={rewriteMenuProps.isProcessing}
-                                    draftMessage={rewriteMenuProps.draftMessage}
-                                    originalMessage={rewriteMenuProps.originalMessage}
-                                    prompt={rewriteMenuProps.prompt}
-                                    setPrompt={rewriteMenuProps.setPrompt}
-                                    selectedAgentId={rewriteMenuProps.selectedAgentId}
-                                    setSelectedAgentId={rewriteMenuProps.setSelectedAgentId}
-                                    agents={rewriteMenuProps.agents}
-                                    onCustomPromptKeyDown={rewriteMenuProps.onCustomPromptKeyDown}
-                                    onCancelProcessing={rewriteMenuProps.onCancelProcessing}
-                                    customPromptRef={rewriteMenuProps.customPromptRef}
-                                />
-                                <MuiMenuList
-                                    sx={{py: 0}}
-                                >
-                                    <RewriteSubmenu
-                                        isProcessing={rewriteMenuProps.isProcessing}
-                                        draftMessage={rewriteMenuProps.draftMessage}
-                                        onMenuAction={rewriteMenuProps.onMenuAction}
-                                    />
-                                </MuiMenuList>
-                                <RewriteSubMenuFooter
-                                    isProcessing={rewriteMenuProps.isProcessing}
-                                    originalMessage={rewriteMenuProps.originalMessage}
-                                    lastAction={rewriteMenuProps.lastAction}
-                                    onUndoMessage={rewriteMenuProps.onUndoMessage}
-                                    onRegenerateMessage={rewriteMenuProps.onRegenerateMessage}
-                                />
-                            </>
-                        )}
-                        {activePluginItem?.component && (() => {
-                            const PluginComponent = activePluginItem.component;
-                            return (
-                                <PluggableErrorBoundary pluginId={activePluginItem.pluginId}>
-                                    <PluginComponent
-                                        draft={draft}
-                                        getSelectedText={getSelectedText}
-                                        updateText={updateText}
-                                        channelId={channelId}
-                                        isRHS={isRHS}
-                                    />
-                                </PluggableErrorBoundary>
-                            );
-                        })()}
-                    </div>
-                </MuiPopover>
-            )}
         </>
     );
 };

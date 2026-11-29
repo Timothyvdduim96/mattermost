@@ -1,8 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import type React from 'react';
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import type {PopoverActions} from '@mui/material/Popover';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {useDispatch, useSelector} from 'react-redux';
 
 import type {ServerError} from '@mattermost/types/errors';
@@ -17,6 +17,11 @@ import type TextboxClass from 'components/textbox/textbox';
 import type {PostDraft} from 'types/store/draft';
 
 import {RewriteAction} from './rewrite_action';
+import {RewriteMenuPopover} from './rewrite_menu';
+
+type RewriteSurface = {
+    getInputBox: () => HTMLElement | null;
+};
 
 const useRewrite = (
     draft: PostDraft,
@@ -26,6 +31,7 @@ const useRewrite = (
     setServerError: React.Dispatch<React.SetStateAction<(ServerError & {
         submittedMessage?: string;
     }) | null>>,
+    wysiwygRef?: {readonly current: RewriteSurface | null},
 ) => {
     const dispatch = useDispatch();
     const agents = useSelector(getAgents);
@@ -35,6 +41,11 @@ const useRewrite = (
 
     const [isProcessing, setIsProcessing] = useState(false);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
+    const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+    const menuAnchorRef = useRef<HTMLElement | null>(null);
+    const composerRootRef = useRef<HTMLElement | null>(null);
+    const popoverActionsRef = useRef<PopoverActions | null>(null);
+    menuAnchorRef.current = menuAnchor;
 
     const [originalMessage, setOriginalMessage] = useState('');
     const [lastAction, setLastAction] = useState<RewriteAction>(RewriteAction.CUSTOM);
@@ -137,6 +148,66 @@ const useRewrite = (
         return () => handleRewrite(action);
     }, [handleRewrite]);
 
+    const openMenu = useCallback((anchor: HTMLElement | null) => {
+        composerRootRef.current = anchor?.closest('.AdvancedTextEditor') ?? null;
+        setMenuAnchor(anchor);
+        setIsMenuOpen(true);
+    }, []);
+
+    // The drafted text grows the composer, and the + can be a new DOM node
+    // afterward. A detached anchor measures as 0,0. Rebind to the live button,
+    // or to the composer if it is gone, and remeasure when the node is unchanged.
+    const syncPopoverAnchor = useCallback(() => {
+        const root = composerRootRef.current;
+        const button = root?.querySelector<HTMLElement>('#agentComposerMenuButton');
+        const current = menuAnchorRef.current;
+
+        let next: HTMLElement | null = null;
+        if (button?.isConnected) {
+            next = button;
+        } else if (current?.isConnected) {
+            next = current;
+        } else if (root?.isConnected) {
+            next = root;
+        }
+
+        if (!next) {
+            return;
+        }
+        if (current !== next) {
+            setMenuAnchor(next);
+            return;
+        }
+        popoverActionsRef.current?.updatePosition();
+    }, []);
+
+    useLayoutEffect(() => {
+        if (!isMenuOpen) {
+            return;
+        }
+        syncPopoverAnchor();
+    }, [draft.message, isMenuOpen, isProcessing, syncPopoverAnchor]);
+
+    useEffect(() => {
+        if (!isMenuOpen) {
+            return undefined;
+        }
+        const root = composerRootRef.current;
+        if (!root || typeof ResizeObserver === 'undefined') {
+            return undefined;
+        }
+        const observer = new ResizeObserver(() => {
+            syncPopoverAnchor();
+        });
+        observer.observe(root);
+        return () => observer.disconnect();
+    }, [isMenuOpen, syncPopoverAnchor]);
+
+    const closeMenu = useCallback(() => {
+        setIsMenuOpen(false);
+        focusTextbox(true);
+    }, [focusTextbox]);
+
     useEffect(() => {
         dispatch(getAgentsAction());
     }, [dispatch]);
@@ -147,31 +218,38 @@ const useRewrite = (
         }
     }, [isMenuOpen, draft.message]);
 
-    // This adds an overlay to the textbox to
-    // indicate that the AI is rewriting the message.
-    // It might belong in the text editor - but since
-    // it's only used here, it's simpler to keep it here.
+    // Cover the composer text with the gradient while a rewrite is in flight.
+    // The editor also renders this class. Skip when that node is already there
+    // so the sweep is not stacked. The rich text editor does not mount the
+    // legacy textbox, so fall back to its surface.
     useEffect(() => {
-        if (!isProcessing || !textboxRef.current) {
+        if (!isProcessing) {
             return undefined;
         }
 
-        const inputBox = textboxRef.current.getInputBox();
-        const wrapper = inputBox?.parentElement;
-        if (!wrapper) {
+        const input = textboxRef.current?.getInputBox() ?? wysiwygRef?.current?.getInputBox() ?? null;
+        if (!input) {
+            return undefined;
+        }
+
+        const composer = input.closest('.AdvancedTextEditor');
+        if (composer?.querySelector('.rewrite-overlay')) {
+            return undefined;
+        }
+
+        const host = input.closest('.textarea-wrapper, .WysiwygEditor') ?? input.parentElement;
+        if (!host) {
             return undefined;
         }
 
         const overlay = document.createElement('div');
         overlay.className = 'rewrite-overlay';
-        wrapper.appendChild(overlay);
+        host.appendChild(overlay);
 
         return () => {
-            if (wrapper.contains(overlay)) {
-                wrapper.removeChild(overlay);
-            }
+            overlay.remove();
         };
-    }, [isProcessing, textboxRef]);
+    }, [isProcessing, textboxRef, wysiwygRef]);
 
     useEffect(() => {
         if (isProcessing || draft.message.trim()) {
@@ -198,6 +276,7 @@ const useRewrite = (
         onUndoMessage: undoMessage,
         onRegenerateMessage: regenerateMessage,
         customPromptRef,
+        openMenu,
     }), [
         isProcessing,
         isMenuOpen,
@@ -216,10 +295,21 @@ const useRewrite = (
         undoMessage,
         regenerateMessage,
         customPromptRef,
+        openMenu,
     ]);
+
+    const rewritePopover = (
+        <RewriteMenuPopover
+            {...rewriteMenuProps}
+            anchor={menuAnchor}
+            onClose={closeMenu}
+            popoverActionsRef={popoverActionsRef}
+        />
+    );
 
     return {
         rewriteMenuProps,
+        rewritePopover,
         isProcessing,
     };
 };
